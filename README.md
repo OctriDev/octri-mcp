@@ -343,6 +343,6 @@ that exact file before `mcp-publisher publish`.
 
 [Documentation](https://octri.dev/developers) ·
 [Pricing](https://octri.dev/pricing) ·
-[Changelog](https://octri.dev/developers/changelog)
+[Changelog](https://github.com/octridev/octri-mcp/blob/main/CHANGELOG.md)
 
 MIT licensed.
