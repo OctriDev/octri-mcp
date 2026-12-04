@@ -869,7 +869,10 @@ export function resolveBaseUrl(
   const override = readEnv(env, "API_BASE_URL");
   if (override !== undefined) return { ok: true, url: override.replace(/\/+$/, "") };
   if (meta.baseUrlTemplate !== undefined) {
-    const filled = fillBaseUrlTemplate(meta.baseUrlTemplate, serverVariableValues(meta.baseUrlTemplate, env));
+    // An error names the variable the value came from, under this server's own prefix.
+    const filled = fillBaseUrlTemplate(meta.baseUrlTemplate, serverVariableValues(meta.baseUrlTemplate, env), (variable) =>
+      envName(env, variable.env),
+    );
     if (!filled.ok) return filled;
     return { ok: true, url: filled.url.replace(/\/+$/, "") };
   }

@@ -51,20 +51,25 @@ export function serverVariableEnv(name: string): string {
 
 /**
  * The value a caller sent for a variable, checked: the listed value it
- * matches, or a single DNS label in lower case. An error says what was wrong
- * without echoing the value back.
+ * matches, or a single DNS label in lower case. An error names where the
+ * value came from (`source`: the header by default, or a local server's
+ * variable) and says what was wrong without echoing the value back.
  */
-export function checkServerVariable(variable: ServerVariable, raw: string): { ok: true; value: string } | { ok: false; error: string } {
+export function checkServerVariable(
+  variable: ServerVariable,
+  raw: string,
+  source: string = variable.header,
+): { ok: true; value: string } | { ok: false; error: string } {
   const value = raw.trim();
   if (variable.enum !== undefined) {
     if (variable.enum.includes(value)) return { ok: true, value };
-    return { ok: false, error: `${variable.header} must be one of: ${variable.enum.join(", ")}.` };
+    return { ok: false, error: `${source} must be one of: ${variable.enum.join(", ")}.` };
   }
   const lower = value.toLowerCase();
   if (LABEL.test(lower)) return { ok: true, value: lower };
   return {
     ok: false,
-    error: `${variable.header} must be letters, digits and hyphens (1 to 63, not starting or ending with a hyphen).`,
+    error: `${source} must be letters, digits and hyphens (1 to 63, not starting or ending with a hyphen).`,
   };
 }
 
@@ -75,6 +80,7 @@ export function checkServerVariable(variable: ServerVariable, raw: string): { ok
 export function fillBaseUrlTemplate(
   template: BaseUrlTemplate,
   values: Record<string, string>,
+  sourceOf: (variable: ServerVariable) => string = (variable) => variable.header,
 ): { ok: true; url: string } | { ok: false; error: string } {
   const filled: Record<string, string> = {};
   for (const variable of template.variables) {
@@ -83,7 +89,7 @@ export function fillBaseUrlTemplate(
       filled[variable.name] = variable.default;
       continue;
     }
-    const checked = checkServerVariable(variable, raw);
+    const checked = checkServerVariable(variable, raw, sourceOf(variable));
     if (!checked.ok) return checked;
     filled[variable.name] = checked.value;
   }

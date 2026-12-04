@@ -113,6 +113,15 @@ describe("resolveBaseUrl", () => {
     assert.deepEqual(resolved, { ok: true, url: "https://sandbox.example.test" });
   });
 
+  it("names a branded build's own variable when a value is refused, never the Octri header", () => {
+    const resolved = resolveBaseUrl(manifest, { prefix: "ACME", vars: { ACME_SERVER_SUBDOMAIN: "evil.com" } });
+    assert.equal(resolved.ok, false);
+    if (!resolved.ok) {
+      assert.match(resolved.error, /^ACME_SERVER_SUBDOMAIN must be/);
+      assert.doesNotMatch(resolved.error, /octri/i);
+    }
+  });
+
   it("reads a branded build's own prefix", () => {
     assert.deepEqual(resolveBaseUrl(manifest, { prefix: "ACME", vars: { ACME_SERVER_SUBDOMAIN: "help" } }), {
       ok: true,
@@ -131,7 +140,7 @@ describe("a call with server variables", () => {
   it("is refused, and sends nothing, when a value fails its check", () => {
     const built = buildOperationRequest(listTickets, manifest, {}, env({ OCTRI_SERVER_SUBDOMAIN: "evil.com#" }));
     assert.equal(built.ok, false);
-    if (!built.ok) assert.match(built.text, /x-octri-server-subdomain must be letters, digits and hyphens/);
+    if (!built.ok) assert.match(built.text, /OCTRI_SERVER_SUBDOMAIN must be letters, digits and hyphens/);
   });
 
   it("goes to the practice host in practice mode, whatever the caller set", () => {
