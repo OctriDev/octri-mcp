@@ -1,6 +1,6 @@
 import { type UserPermissions } from "./config.js";
 import { envName, readEnv, type EnvSource } from "./env.js";
-import { executeOperation, fetchOperationTools, type McpToolsResponse, type OperationTool } from "./operations.js";
+import { executeOperation, fetchOperationTools, resolveBaseUrl, type McpToolsResponse, type OperationTool } from "./operations.js";
 import { narrowToGroup } from "./groups.js";
 import { isReadMethod, toolPolicy, userAllowsTool } from "./permissions.js";
 
@@ -129,13 +129,27 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorCheck[]> 
   }
 
   // 4. Where calls go.
-  const baseUrl = (readEnv(env, "API_BASE_URL") ?? manifest.baseUrl ?? "").replace(/\/+$/, "");
-  if (baseUrl === "") {
+  const resolvedBase = resolveBaseUrl(manifest, env);
+  const baseUrl = resolvedBase.ok ? resolvedBase.url : "";
+  if (!resolvedBase.ok) {
+    add("fail", "Base URL", resolvedBase.error);
+  } else if (baseUrl === "") {
     add("fail", "Base URL", `None set. Set ${envName(env, "API_BASE_URL")}.`);
   } else if (!/^https?:\/\//.test(baseUrl)) {
     add("fail", "Base URL", `${baseUrl} is not an http(s) URL.`);
   } else {
-    add("pass", "Base URL", `${baseUrl}${readEnv(env, "API_BASE_URL") !== undefined ? " (from your environment)" : ""}`);
+    const fromEnv = readEnv(env, "API_BASE_URL") !== undefined;
+    const template = manifest.baseUrlTemplate;
+    const unset = !fromEnv && template !== undefined
+      ? template.variables.filter((v) => readEnv(env, v.env) === undefined).map((v) => envName(env, v.env))
+      : [];
+    add(
+      unset.length > 0 ? "warn" : "pass",
+      "Base URL",
+      `${baseUrl}${fromEnv ? " (from your environment)" : ""}${
+        unset.length > 0 ? `. This API has one host per account: set ${unset.join(" and ")} to call yours.` : ""
+      }`,
+    );
   }
 
   // 5. Credentials for the scheme the API uses.

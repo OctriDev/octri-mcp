@@ -579,9 +579,13 @@ export function runPracticeControl(
   };
 }
 
-/** A practice copy of a manifest: every request goes to the reserved host. */
-export function practiceManifest<T extends Pick<McpToolsResponse, "baseUrl">>(manifest: T): T {
-  return { ...manifest, baseUrl: PRACTICE_BASE_URL };
+/**
+ * A practice copy of a manifest: every request goes to the reserved host,
+ * whatever server variables the caller set.
+ */
+export function practiceManifest<T extends Pick<McpToolsResponse, "baseUrl" | "baseUrlTemplate">>(manifest: T): T {
+  const { baseUrlTemplate: _template, ...rest } = manifest;
+  return { ...rest, baseUrl: PRACTICE_BASE_URL } as T;
 }
 
 /** Whether practice mode is asked for in an env value. */

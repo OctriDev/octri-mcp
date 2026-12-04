@@ -57,6 +57,7 @@ export {
   missingRequired,
   previewBody,
   effectiveBaseUrl,
+  resolveBaseUrl,
   resolveOperationUrl,
   sendOperationRequest,
   serializeRequestBody,
@@ -67,6 +68,15 @@ export {
   type PendingRequest,
   type SentResponse,
 } from "./operations.js";
+export {
+  checkServerVariable,
+  fillBaseUrlTemplate,
+  serverVariableEnv,
+  serverVariableHeader,
+  serverVariableValues,
+  type BaseUrlTemplate,
+  type ServerVariable,
+} from "./server-variables.js";
 export {
   CHAIN_TIMEOUT_MS,
   describePlan,

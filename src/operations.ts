@@ -13,6 +13,7 @@ import type { SearchWeights } from "./tool-search.js";
 import type { ResourceEntry } from "./resources.js";
 import type { ToolPolicy } from "./permissions.js";
 import { encodeQuerystring } from "./querystring.js";
+import { fillBaseUrlTemplate, serverVariableValues, type BaseUrlTemplate } from "./server-variables.js";
 import type { ToolMode } from "./tool-search.js";
 
 // Published independently: mirror the shared RFC token validator here.
@@ -147,6 +148,12 @@ export interface McpToolsResponse {
   codeMode?: CodeModeManifest;
   /** The owner's spending and safety limits, and whether writes are audited. Absent: none. */
   limits?: ToolLimits;
+  /**
+   * A base URL with one host per customer (`https://{subdomain}.zendesk.com`)
+   * and the variables each caller may set in it. Absent: every call goes to
+   * `baseUrl`.
+   */
+  baseUrlTemplate?: BaseUrlTemplate;
 }
 
 // Short-lived per-project cache so a ListTools→CallTool exchange only fetches
@@ -850,9 +857,29 @@ export interface SentResponse {
   retryAfter?: string;
 }
 
-/** The base URL calls go to: the end user's override, else the published one. */
-export function effectiveBaseUrl(meta: Pick<McpToolsResponse, "baseUrl">, env: EnvSource = processEnv()): string {
-  return (readEnv(env, "API_BASE_URL") ?? meta.baseUrl ?? "").replace(/\/+$/, "");
+/**
+ * The base URL calls go to: the end user's own override, else the published
+ * template filled with the end user's server variables, else the published
+ * base URL. An error names a server variable whose value was refused.
+ */
+export function resolveBaseUrl(
+  meta: Pick<McpToolsResponse, "baseUrl" | "baseUrlTemplate">,
+  env: EnvSource = processEnv(),
+): { ok: true; url: string } | { ok: false; error: string } {
+  const override = readEnv(env, "API_BASE_URL");
+  if (override !== undefined) return { ok: true, url: override.replace(/\/+$/, "") };
+  if (meta.baseUrlTemplate !== undefined) {
+    const filled = fillBaseUrlTemplate(meta.baseUrlTemplate, serverVariableValues(meta.baseUrlTemplate, env));
+    if (!filled.ok) return filled;
+    return { ok: true, url: filled.url.replace(/\/+$/, "") };
+  }
+  return { ok: true, url: (meta.baseUrl ?? "").replace(/\/+$/, "") };
+}
+
+/** The base URL calls go to (see `resolveBaseUrl`), or the published one when a server variable was refused. */
+export function effectiveBaseUrl(meta: Pick<McpToolsResponse, "baseUrl" | "baseUrlTemplate">, env: EnvSource = processEnv()): string {
+  const resolved = resolveBaseUrl(meta, env);
+  return resolved.ok ? resolved.url : (meta.baseUrl ?? "").replace(/\/+$/, "");
 }
 
 /**
@@ -867,7 +894,9 @@ export function buildOperationRequest(
   args: Record<string, unknown>,
   env: EnvSource = processEnv(),
 ): { ok: true; request: BuiltRequest } | { ok: false; text: string; invalidArgs?: true } {
-  const baseUrl = effectiveBaseUrl(meta, env);
+  const resolvedBase = resolveBaseUrl(meta, env);
+  if (!resolvedBase.ok) return { ok: false, text: `Error: ${resolvedBase.error}` };
+  const baseUrl = resolvedBase.url;
   if (baseUrl === "") {
     return {
       ok: false,

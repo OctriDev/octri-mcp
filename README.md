@@ -136,6 +136,7 @@ Operation tools call your real API, and these supply its credentials:
 | Variable | Description |
 |----------|-------------|
 | `OCTRI_API_BASE_URL` | Target API base for operation calls (falls back to the studio's Base URL). |
+| `OCTRI_SERVER_<NAME>` | For an API with one host per customer (Zendesk's `https://{subdomain}.zendesk.com`): your value for that server variable, e.g. `OCTRI_SERVER_SUBDOMAIN=acme`. One DNS label, or one of the spec's listed values. `OCTRI_API_BASE_URL` wins when both are set. On the hosted server, send it as the `x-octri-server-<name>` header. |
 | `OCTRI_API_TOKEN` | Bearer / OAuth2 token. |
 | `OCTRI_API_KEY` (+ `OCTRI_API_KEY_HEADER`) | API-key value, and the header it goes in (default `X-API-Key`). |
 | `OCTRI_API_USERNAME` / `OCTRI_API_PASSWORD` | Basic-auth credentials. |

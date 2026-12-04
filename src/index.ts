@@ -21,6 +21,7 @@
  *   OCTRI_SKIP_PROMPTS / --skip-prompts <a,b>  leave these prompts out (a plugin's commands)
  *   OCTRI_API_URL                     the Octri API (defaults to prod)
  *   OCTRI_API_BASE_URL                the TARGET API base for operation calls
+ *   OCTRI_SERVER_<NAME>               a server variable of a per-customer base URL (OCTRI_SERVER_SUBDOMAIN=acme)
  *                                     (falls back to the studio's Base URL)
  *   OCTRI_API_TOKEN                   bearer / oauth2 token (or basic creds)
  *   OCTRI_API_KEY (+ _HEADER)         apiKey value (+ header name, def X-API-Key)
