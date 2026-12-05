@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Search mode adds `call_read_tool` next to `call_tool` when a server has both
+  reads and writes. It is marked read-only and not destructive, so a client can
+  run it without asking, and it refuses an operation that changes data.
+  `call_tool` keeps the destructive hint.
+- `search_tools`, `describe_tool` and `list_tool_groups` declare an output
+  schema and return `structuredContent` beside the text.
+- Every tool has a title. The docs tools have fuller descriptions.
+- The server always sends instructions: how the tools fit together, and what
+  to do when the user declines a call. Before, only practice mode sent any.
+- The handshake can carry the API's title, description, docs site and icon
+  (`branding` in `createServer`). The hosted server sends them.
+- `resources/templates/list` returns an empty list instead of "Method not
+  found".
+
 ## 1.5.0
 
 - `search_tools` ranks a match in an operation's summary first, then its tool

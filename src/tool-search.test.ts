@@ -194,11 +194,11 @@ describe("search mode tools", () => {
   it("lists the three tools, and groups only when there are some", () => {
     assert.deepEqual(
       searchModeTools(GITHUB).map((t) => t.name),
-      ["search_tools", "describe_tool", "call_tool", "list_tool_groups"],
+      ["search_tools", "describe_tool", "call_tool", "call_read_tool", "list_tool_groups"],
     );
     const ungrouped = GITHUB.map(({ group: _group, ...rest }) => rest);
     const tools = searchModeTools(ungrouped);
-    assert.deepEqual(tools.map((t) => t.name), ["search_tools", "describe_tool", "call_tool"]);
+    assert.deepEqual(tools.map((t) => t.name), ["search_tools", "describe_tool", "call_tool", "call_read_tool"]);
     assert.equal("group" in (tools[0]?.inputSchema.properties ?? {}), false);
   });
 

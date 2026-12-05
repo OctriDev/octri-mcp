@@ -7,6 +7,7 @@ import { after, before, describe, it } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 import {
@@ -23,6 +24,10 @@ import {
 } from "./worker.js";
 import { loadSandboxWasm } from "./code-sandbox-node.js";
 import type { OperationTool } from "./index.js";
+
+// This file runs with code generation from strings off, as a Worker does, so a
+// test client cannot compile output schemas with Ajv.
+const CLIENT_VALIDATOR = new CfWorkerJsonSchemaValidator();
 
 // The Cloudflare Worker host, run under Node's own Request and Response with an
 // in-memory stand-in for the Durable Object namespace: one object per id, kept
@@ -147,7 +152,7 @@ describe("Cloudflare Worker host", () => {
   async function connect(options: { approval?: "accept" | "decline"; token?: string } = {}) {
     const client = new Client(
       { name: "worker-test", version: "1" },
-      { capabilities: options.approval === undefined ? {} : { elicitation: {} } },
+      { jsonSchemaValidator: CLIENT_VALIDATOR, capabilities: options.approval === undefined ? {} : { elicitation: {} } },
     );
     const prompts: string[] = [];
     if (options.approval !== undefined) {
@@ -394,7 +399,7 @@ describe("Cloudflare Worker host: code mode", () => {
   ] as const) {
     it(`${language}: runs a script in the isolate, one approval per write`, async () => {
       hits.length = 0;
-      const client = new Client({ name: "worker-code", version: "1" }, { capabilities: { elicitation: {} } });
+      const client = new Client({ name: "worker-code", version: "1" }, { jsonSchemaValidator: CLIENT_VALIDATOR, capabilities: { elicitation: {} } });
       let prompts = 0;
       client.setRequestHandler(ElicitRequestSchema, async () => {
         prompts++;
@@ -458,7 +463,7 @@ describe("Cloudflare Worker host, OAuth mode", () => {
   async function connect(props: unknown, options: { approval?: "accept"; headers?: Record<string, string> } = {}) {
     const client = new Client(
       { name: "worker-oauth-test", version: "1" },
-      { capabilities: options.approval === undefined ? {} : { elicitation: {} } },
+      { jsonSchemaValidator: CLIENT_VALIDATOR, capabilities: options.approval === undefined ? {} : { elicitation: {} } },
     );
     const prompts: string[] = [];
     if (options.approval !== undefined) {
@@ -527,7 +532,7 @@ describe("Cloudflare Worker host, OAuth mode", () => {
     await viaOauth.client.close();
 
     const bearerEnv: WorkerEnv = { ...env, MCP_AUTH_TOKEN: "t" };
-    const client = new Client({ name: "worker-oauth-test", version: "1" });
+    const client = new Client({ name: "worker-oauth-test", version: "1" }, { jsonSchemaValidator: CLIENT_VALIDATOR });
     const transport = new StreamableHTTPClientTransport(new URL("https://w.test/mcp"), {
       fetch: (url, init) => worker.fetch(new Request(url, init), bearerEnv),
       requestInit: { headers: { authorization: "Bearer t", ...spoofed } },

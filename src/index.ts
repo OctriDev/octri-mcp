@@ -50,7 +50,7 @@
  *
  * Tool listing. One tool per endpoint floods a client's context once an API has
  * more than a few dozen of them. Search mode lists search_tools, describe_tool
- * and call_tool (plus list_tool_groups) in their place; every permission above
+ * and call_tool (plus call_read_tool for reads, and list_tool_groups) in their place; every permission above
  * still applies to each call. The project owner picks the mode on the MCP page;
  * this overrides it either way:
  *   OCTRI_TOOL_MODE / --tool-mode all|search|code|auto   auto = search above 40 tools; code = scripts against the SDK

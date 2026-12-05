@@ -119,10 +119,89 @@ describe("search mode", () => {
   const call = (client: Client, name: string, args: Record<string, unknown> = {}) =>
     client.callTool({ name: "call_tool", arguments: { name, arguments: args } });
 
+  describe("client metadata", () => {
+    it("runs a read through call_read_tool and refuses a write there", async () => {
+      const { client } = await connect();
+      const tools = (await client.listTools()).tools;
+      const readTool = tools.find((t) => t.name === "call_read_tool");
+      assert.equal(readTool?.annotations?.readOnlyHint, true);
+      assert.equal(readTool?.annotations?.destructiveHint, false);
+      assert.equal(tools.find((t) => t.name === "call_tool")?.annotations?.destructiveHint, true);
+
+      seen.length = 0;
+      const read = await client.callTool({ name: "call_read_tool", arguments: { name: "listPets", arguments: {} } });
+      assert.notEqual(read.isError, true);
+      assert.deepEqual(seen, [{ method: "GET", url: "/listPets" }]);
+
+      const write = await client.callTool({ name: "call_read_tool", arguments: { name: "renamePet", arguments: {} } });
+      assert.equal(write.isError, true);
+      assert.match(text(write), /renamePet changes data, so it does not run here\. Run it with call_tool\./);
+      assert.equal(seen.length, 1);
+      await client.close();
+    });
+
+    it("lists no call_read_tool when every operation reads", async () => {
+      const reads = { ...manifest, tools: manifest.tools.filter((t) => t.http.method === "GET"), toolMode: "search" as const };
+      const { client } = await connect({ manifest: reads });
+      assert.equal((await listed(client)).includes("call_read_tool"), false);
+      await client.close();
+    });
+
+    it("returns structured results that match the declared output schemas", async () => {
+      const { client } = await connect();
+      const tools = (await client.listTools()).tools;
+      for (const name of ["search_tools", "describe_tool", "list_tool_groups"]) {
+        const declared = tools.find((t) => t.name === name);
+        assert.equal(declared?.outputSchema?.type, "object", name);
+        assert.ok((declared?.title ?? "") !== "", name);
+      }
+      const search = await client.callTool({ name: "search_tools", arguments: { query: "pet" } });
+      const found = search.structuredContent as { total: number; matches: { name: string; readOnly: boolean }[] };
+      assert.ok(found.total >= 2);
+      assert.equal(found.matches.find((m) => m.name === "listPets")?.readOnly, true);
+      assert.equal(found.matches.find((m) => m.name === "deletePet")?.readOnly, false);
+
+      const described = await client.callTool({ name: "describe_tool", arguments: { names: ["deletePet", "nope"] } });
+      const operations = described.structuredContent as { operations: { name: string; asksFirst: boolean }[]; unknown: string[] };
+      assert.equal(operations.operations[0]?.name, "deletePet");
+      assert.equal(operations.operations[0]?.asksFirst, true);
+      assert.deepEqual(operations.unknown, ["nope"]);
+
+      const groups = await client.callTool({ name: "list_tool_groups", arguments: {} });
+      const listedGroups = groups.structuredContent as { total: number; groups: { name: string }[] };
+      assert.deepEqual(listedGroups.groups.map((g) => g.name).sort(), ["Pets", "Store"]);
+      await client.close();
+    });
+
+    it("sends instructions, branding, and an empty template list", async () => {
+      const { client } = await connect({
+        branding: { name: "acme", title: "Acme API", websiteUrl: "https://docs.acme.test", icons: [{ src: "https://docs.acme.test/icon.png" }] },
+      });
+      const info = client.getServerVersion();
+      assert.equal(info?.name, "acme");
+      assert.equal(info?.title, "Acme API");
+      assert.equal(info?.websiteUrl, "https://docs.acme.test");
+      assert.equal(info?.icons?.[0]?.src, "https://docs.acme.test/icon.png");
+      assert.ok((info?.version ?? "") !== "");
+      const instructions = client.getInstructions() ?? "";
+      assert.match(instructions, /call_read_tool/);
+      assert.match(instructions, /If the user declines, do not retry/);
+      assert.deepEqual((await client.listResourceTemplates()).resourceTemplates, []);
+      await client.close();
+    });
+
+    it("tells a read-only connection not to offer changes", async () => {
+      const env = { prefix: "ACME", vars: { ACME_API_TOKEN: "secret", ACME_READ_ONLY: "1" } };
+      const { client } = await connect({ env, permissions: loadUserPermissions([], env) });
+      assert.match(client.getInstructions() ?? "", /This connection is read-only/);
+      await client.close();
+    });
+  });
+
   describe("which listing is served", () => {
     it("searches once the visible operations pass the threshold", async () => {
       const { client } = await connect();
-      assert.deepEqual(await listed(client), ["search_tools", "describe_tool", "call_tool", "list_tool_groups"]);
+      assert.deepEqual(await listed(client), ["search_tools", "describe_tool", "call_tool", "call_read_tool", "list_tool_groups"]);
       await client.close();
     });
 

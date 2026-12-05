@@ -4,6 +4,7 @@ import {
   GetPromptRequestSchema,
   ListPromptsRequestSchema,
   ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
   type RequestId,
@@ -65,6 +66,7 @@ import {
   chainGate,
   chainKey,
   chainNeedsApproval,
+  isReadMethod,
   needsApproval,
   operationAnnotations,
   sendGate,
@@ -113,16 +115,20 @@ import {
 } from "./status.js";
 import {
   buildToolIndex,
+  CALL_READ_TOOL,
   CALL_TOOL,
   DESCRIBE_MAX,
   DESCRIBE_TOOL,
   isMetaTool,
   LIST_TOOL_GROUPS,
+  requiredArguments,
   resolveToolMode,
   resultLine,
   SEARCH_TOOLS,
   searchModeTools,
   searchTools,
+  servesReadCall,
+  summaryLine,
   toolGroups,
   type ToolIndex,
   type ToolMode,
@@ -166,9 +172,36 @@ export type ToolSource =
   | { kind: "static"; manifest: ToolManifest; octri?: OctriProject };
 
 export interface ServerBranding {
-  /** The server name a client shows, from the MCP handshake. */
+  /** The server's name in the MCP handshake: a stable identifier. */
   name: string;
   version: string;
+  /** What a client shows for the server, e.g. "Resend API". Default: the name. */
+  title?: string;
+  /** One line on what the server reaches. */
+  description?: string;
+  /** Where a person reads about the API: its docs site. */
+  websiteUrl?: string;
+  /** The API's icon, for clients that show one next to the server. */
+  icons?: { src: string; mimeType?: string; sizes?: string[] }[];
+}
+
+/**
+ * What the server tells the model before its first call: how the tools fit
+ * together, and the rules that hold whichever tool it picks. Practice mode
+ * adds its own, first, because it changes what every answer means.
+ */
+export function serverInstructions(options: { docs: boolean; readOnly: boolean; practice: boolean }): string {
+  return [
+    ...(options.practice ? [PRACTICE_INSTRUCTIONS] : []),
+    ...(options.docs
+      ? ["Where listed, search_docs, get_endpoint and get_guide answer questions about this API from its documentation, without calling it."]
+      : []),
+    `When ${SEARCH_TOOLS} is listed, the API's operations are behind it: search for the task, read the schema of the match with ${DESCRIBE_TOOL}, then run it with ${CALL_READ_TOOL} if it only reads (where listed) or ${CALL_TOOL} if it changes data. Otherwise each operation is its own tool.`,
+    options.readOnly
+      ? "This connection is read-only: operations that change data are not available, so do not offer to make changes."
+      : "Operations that change data can ask the user to approve each call. If the user declines, do not retry unless they ask you to.",
+    "A failed call says what to fix; read it before retrying.",
+  ].join("\n\n");
 }
 
 export interface CreateServerOptions {
@@ -181,7 +214,8 @@ export interface CreateServerOptions {
    */
   guides?: GuideAuthoring;
   /** Default: `@octri/mcp` at this package's version. */
-  branding?: ServerBranding;
+  /** The server's identity. Version defaults to this package's. */
+  branding?: Omit<ServerBranding, "version"> & { version?: string };
   /** Where credentials and limits are read. Default: the process env under `OCTRI_`. */
   env?: EnvSource;
   /** The end user's limits. Default: none beyond the owner's. */
@@ -294,6 +328,11 @@ function textResult(text: string, isError = false) {
   return { content: [{ type: "text" as const, text }], ...(isError ? { isError: true } : {}) };
 }
 
+/** A search-mode answer: its text, and the data its tool's output schema declares. */
+function metaResult(answer: { text: string; structured: Record<string, unknown> }) {
+  return { ...textResult(answer.text), structuredContent: answer.structured };
+}
+
 /**
  * The tool an agent's call names: one of the API's operation tools, or one of
  * the owner's chained tools. Operation tools win a name clash (publishing
@@ -359,6 +398,30 @@ function unknownOperation(index: ToolIndex, name: string): string {
   );
 }
 
+/** A meta-tool's answer: text for the model, and the same as data for the client. */
+interface MetaAnswer {
+  text: string;
+  structured: Record<string, unknown>;
+}
+
+/** How the search-mode answers say to run an operation: by its kind, when the server lists both runners. */
+function runHint(visible: readonly OperationTool[]): string {
+  return servesReadCall(visible) ? `${CALL_READ_TOOL} for a read, ${CALL_TOOL} for a change` : CALL_TOOL;
+}
+
+/** One operation as search-mode answers describe it in data. */
+function operationLine(tool: OperationTool, asksFirst: boolean) {
+  return {
+    name: tool.name,
+    method: tool.http.method,
+    path: tool.http.path,
+    summary: summaryLine(tool.description),
+    required: requiredArguments(tool),
+    readOnly: isReadMethod(tool.http.method),
+    asksFirst,
+  };
+}
+
 function searchText(
   index: ToolIndex,
   visible: readonly OperationTool[],
@@ -366,17 +429,20 @@ function searchText(
   permissions: UserPermissions,
   healthOf: (tool: OperationTool) => ToolStatus | undefined = () => undefined,
   changedOf: (tool: OperationTool) => "new" | "changed" | "breaking" | undefined = () => undefined,
-): string {
+): MetaAnswer {
   const query = stringArg(args["query"]);
   const group = stringArg(args["group"]);
   const grouped = toolGroups(visible).length >= 2;
-  if (query === "" && group === "") {
-    return (
-      `Pass a query: what the operation does, in a few words.` +
-      (grouped ? ` Or pass a group to browse it; ${LIST_TOOL_GROUPS} lists them.` : "")
-    );
-  }
   const offset = Math.max(Math.trunc(numberArg(args["offset"]) ?? 0), 0);
+  const none = { total: 0, offset, matches: [] };
+  if (query === "" && group === "") {
+    return {
+      text:
+        `Pass a query: what the operation does, in a few words.` +
+        (grouped ? ` Or pass a group to browse it; ${LIST_TOOL_GROUPS} lists them.` : ""),
+      structured: none,
+    };
+  }
   const { matches, total } = searchTools(index, query, {
     group,
     limit: numberArg(args["limit"]),
@@ -384,11 +450,13 @@ function searchText(
   });
   const scope = `${query !== "" ? ` match "${query}"` : ""}${group !== "" ? ` in ${group}` : ""}`;
   if (total === 0) {
-    return (
-      `No operations${scope}. Try other words` +
-      (grouped ? `, or browse a group from ${LIST_TOOL_GROUPS}` : "") +
-      "."
-    );
+    return {
+      text:
+        `No operations${scope}. Try other words` +
+        (grouped ? `, or browse a group from ${LIST_TOOL_GROUPS}` : "") +
+        ".",
+      structured: none,
+    };
   }
   const shown =
     matches.length === 0
@@ -397,28 +465,43 @@ function searchText(
         ? ` (showing ${offset + 1} to ${offset + matches.length})`
         : "";
   const more = offset + matches.length < total ? ` Pass offset ${offset + matches.length} for more.` : "";
-  return [
+  const text = [
     `${plural(total, "operation", "operations")} of ${visible.length.toLocaleString("en-US")}${query !== "" ? scope : ` in ${group}`}${shown}:`,
     "",
     ...matches.map((t) => resultLine(t, needsApproval(t, permissions), healthOf(t)?.entry.state, changedOf(t))),
     "",
-    `Next: ${DESCRIBE_TOOL} with the names you need, then ${CALL_TOOL}.${more}`,
+    `Next: ${DESCRIBE_TOOL} with the names you need, then ${runHint(visible)}.${more}`,
   ].join("\n");
+  return { text, structured: { total, offset, matches: matches.map((t) => operationLine(t, needsApproval(t, permissions))) } };
 }
 
 function describeText(
   index: ToolIndex,
+  visible: readonly OperationTool[],
   args: Record<string, unknown>,
   permissions: UserPermissions,
   listed: (tool: OperationTool) => Tool,
-): string {
+): MetaAnswer {
   const raw = Array.isArray(args["names"]) ? args["names"] : [args["names"] ?? args["name"]];
   const names = [...new Set(raw.map(stringArg).filter((n) => n !== ""))];
-  if (names.length === 0) return `Pass names: the operation names ${SEARCH_TOOLS} returned.`;
+  const operations: Record<string, unknown>[] = [];
+  const unknown: string[] = [];
+  if (names.length === 0) {
+    return { text: `Pass names: the operation names ${SEARCH_TOOLS} returned.`, structured: { operations, unknown } };
+  }
   const sections = names.slice(0, DESCRIBE_MAX).map((name) => {
     const tool = index.byName.get(name);
-    if (tool === undefined) return `## ${name}\n\n${unknownOperation(index, name)}`;
+    if (tool === undefined) {
+      unknown.push(name);
+      return `## ${name}\n\n${unknownOperation(index, name)}`;
+    }
     const entry = listed(tool);
+    operations.push({
+      ...operationLine(tool, needsApproval(tool, permissions)),
+      ...(tool.group !== undefined && tool.group !== "" ? { group: tool.group } : {}),
+      description: entry.description ?? "",
+      inputSchema: tool.inputSchema,
+    });
     const traits = [
       `${tool.http.method} ${tool.http.path}`,
       ...(tool.group !== undefined && tool.group !== "" ? [`group: ${tool.group}`] : []),
@@ -432,10 +515,27 @@ function describeText(
     return `## ${tool.name}\n${traits.join(" · ")}\n\n${entry.description ?? ""}\n\nInput schema: ${JSON.stringify(tool.inputSchema)}`;
   });
   const dropped = names.length > DESCRIBE_MAX ? `\n\nOnly the first ${DESCRIBE_MAX} names are described; ask again for the rest.` : "";
-  return `${sections.join("\n\n")}${dropped}\n\nRun one with ${CALL_TOOL}.`;
+  return {
+    text: `${sections.join("\n\n")}${dropped}\n\nRun one with ${runHint(visible)}.`,
+    structured: { operations, unknown },
+  };
 }
 
-function groupsText(visible: readonly OperationTool[]): string {
+function groupsText(visible: readonly OperationTool[]): MetaAnswer {
+  return {
+    text: groupsProse(visible),
+    structured: {
+      total: visible.length,
+      groups: toolGroups(visible).map((g) => ({
+        name: g.name,
+        operations: g.tools.length,
+        examples: g.tools.slice(0, 3).map((t) => t.name),
+      })),
+    },
+  };
+}
+
+function groupsProse(visible: readonly OperationTool[]): string {
   const groups = toolGroups(visible);
   if (groups.length === 0) return `This API's operations are not grouped. Find them with ${SEARCH_TOOLS}.`;
   return [
@@ -469,7 +569,7 @@ export function createServer(options: CreateServerOptions): Server {
   const basePermissions = options.permissions ?? noUserLimits();
   // Practice answers every call itself, so a dry run has nothing left to hold back.
   const permissions = practiceOn ? { ...basePermissions, dryRun: false } : basePermissions;
-  const baseBranding = options.branding ?? { name: "@octri/mcp", version: SERVER_VERSION };
+  const baseBranding: ServerBranding = { name: "@octri/mcp", version: SERVER_VERSION, ...options.branding };
   const branding = practiceOn ? { ...baseBranding, name: `${baseBranding.name} (practice)` } : baseBranding;
   const home: OctriProject | undefined =
     source.kind === "live" ? { apiUrl: source.apiUrl, projectId: source.projectId } : source.octri;
@@ -543,11 +643,18 @@ export function createServer(options: CreateServerOptions): Server {
     group === undefined || servedGroup(await loadOperations(projectId), group)?.docs !== false;
 
   const server = new Server(
-    { name: branding.name, version: branding.version },
+    {
+      name: branding.name,
+      version: branding.version,
+      ...(branding.title !== undefined ? { title: practiceOn ? `${branding.title} (practice)` : branding.title } : {}),
+      ...(branding.description !== undefined ? { description: branding.description } : {}),
+      ...(branding.websiteUrl !== undefined ? { websiteUrl: branding.websiteUrl } : {}),
+      ...(branding.icons !== undefined && branding.icons.length > 0 ? { icons: branding.icons } : {}),
+    },
     {
       // listChanged: a tool's description changes when its endpoint goes down or recovers.
       capabilities: { tools: { listChanged: true }, prompts: {}, resources: {} },
-      ...(practiceOn ? { instructions: PRACTICE_INSTRUCTIONS } : {}),
+      instructions: serverInstructions({ docs: withDocs, readOnly: permissions.readOnly, practice: practiceOn }),
       ...(options.jsonSchemaValidator !== undefined ? { jsonSchemaValidator: options.jsonSchemaValidator } : {}),
     },
   );
@@ -1211,10 +1318,10 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
     };
 
     const runMetaTool = async (data: ToolManifest, meta: string) => {
-      if (meta === CALL_TOOL) {
+      if (meta === CALL_TOOL || meta === CALL_READ_TOOL) {
         const target = typeof a["name"] === "string" ? a["name"].trim() : "";
         if (target === "") {
-          return textResult(`Error: ${CALL_TOOL} needs the name of an operation. Find one with ${SEARCH_TOOLS}.`, true);
+          return textResult(`Error: ${meta} needs the name of an operation. Find one with ${SEARCH_TOOLS}.`, true);
         }
         if (
           isMetaTool(target) ||
@@ -1225,9 +1332,20 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
         ) {
           return textResult(`Error: ${target} is not one of the API's operations. Call it directly.`, true);
         }
+        // The read-only runner is listed as one that changes nothing, so a
+        // client may let it through unasked: it must refuse anything else.
+        if (meta === CALL_READ_TOOL) {
+          const served = findServedTool(data, target);
+          const reads =
+            served === undefined ||
+            (served.kind === "operation" ? isReadMethod(served.tool.http.method) : served.chain.readOnly);
+          if (!reads) {
+            return textResult(`Error: ${target} changes data, so it does not run here. Run it with ${CALL_TOOL}.`, true);
+          }
+        }
         const opArgs = callArguments(a["arguments"]);
         if (opArgs === null) {
-          return textResult(`Error: ${CALL_TOOL} takes the operation's arguments as an object.`, true);
+          return textResult(`Error: ${meta} takes the operation's arguments as an object.`, true);
         }
         return runOperation(data, target, opArgs, true);
       }
@@ -1242,12 +1360,12 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
         return change.status === "added" ? "new" : change.breaking ? "breaking" : "changed";
       };
       if (meta === SEARCH_TOOLS) {
-        return textResult(searchText(indexOf(data), visible, a, permissions, healthOf, changedOf));
+        return metaResult(searchText(indexOf(data), visible, a, permissions, healthOf, changedOf));
       }
       if (meta === DESCRIBE_TOOL) {
-        return textResult(describeText(indexOf(data), a, permissions, (t) => listed(t, healthOf(t), notes.get(t.name))));
+        return metaResult(describeText(indexOf(data), visible, a, permissions, (t) => listed(t, healthOf(t), notes.get(t.name))));
       }
-      return textResult(groupsText(visible));
+      return metaResult(groupsText(visible));
     };
 
     try {
@@ -1479,6 +1597,11 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
     const data = await loadQuietly();
     return { resources: listResources(data?.resources ?? []) };
   });
+
+  // Every resource is listed by its full URI, so there are no templates. The
+  // capability is declared, though, and a client that asks must get an empty
+  // list, not "Method not found".
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
 
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     const data = servesResources ? await loadQuietly() : undefined;

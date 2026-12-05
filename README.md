@@ -160,7 +160,7 @@ brings back a tool the owner turned off:
 
 | Variable | Flag | Effect |
 |----------|------|--------|
-| `OCTRI_READ_ONLY=1` | `--read-only` | List and run only tools that read. |
+| `OCTRI_READ_ONLY=1` | `--read-only` | List and run only tools that read. On the hosted server, add `?read_only=1` to the URL. |
 | `OCTRI_DENY_TOOLS=a,b` | `--deny-tools a,b` | Never list or run these tools. Matches a tool's name, its endpoint slug, or the name it had before the project owner renamed it. |
 | `OCTRI_ALLOW_TOOLS=a,b` | `--allow-tools a,b` | Run these "ask first" tools without asking (`*` for all). Matches a tool's current name or its endpoint slug; after a rename, an old name asks again. |
 | `OCTRI_ALLOW_WRITES=1` | `--allow-writes` | Same as `OCTRI_ALLOW_TOOLS=*`. |

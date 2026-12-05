@@ -28,7 +28,8 @@ const LOCALE_PROPERTY = {
 const DOCS_TOOLS: Tool[] = [
   {
     name: "search_docs",
-    description: "Search the API documentation for an endpoint or concept",
+    description:
+      "Search this API's documentation for an endpoint or concept. Returns the best matches with their slugs, to read with get_endpoint or get_guide. It reads the docs and never calls the API.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -51,7 +52,8 @@ const DOCS_TOOLS: Tool[] = [
   },
   {
     name: "get_endpoint",
-    description: "Get full documentation for a specific API endpoint",
+    description:
+      "Get one endpoint's full reference by its slug (from search_docs or list_endpoints): its parameters, request body, responses and code examples.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -90,7 +92,8 @@ const DOCS_TOOLS: Tool[] = [
   },
   {
     name: "get_changelog",
-    description: "Get recent API changes and breaking changes",
+    description:
+      "Get this API's recent changes, newest first, with breaking changes marked. Check it before relying on behaviour that may have changed.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -183,10 +186,21 @@ const DOCS_TOOL_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
-export const TOOLS: Tool[] = DOCS_TOOLS.map((tool) => ({
-  ...tool,
-  annotations: { title: tool.name, ...DOCS_TOOL_ANNOTATIONS },
-}));
+/** What a client shows for each documentation tool, in place of its name. */
+const DOCS_TOOL_TITLES: Record<string, string> = {
+  search_docs: "Search the docs",
+  get_endpoint: "Read an endpoint's reference",
+  list_endpoints: "List endpoints and guides",
+  get_changelog: "Read the changelog",
+  list_sdks: "List the SDKs",
+  get_guide: "Read a guide",
+  get_sdk_methods: "Show SDK methods",
+};
+
+export const TOOLS: Tool[] = DOCS_TOOLS.map((tool) => {
+  const title = DOCS_TOOL_TITLES[tool.name] ?? tool.name;
+  return { ...tool, title, annotations: { title, ...DOCS_TOOL_ANNOTATIONS } };
+});
 
 // ─── Reading language ──────────────────────────────────────────────────────────
 
