@@ -1,5 +1,4 @@
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-
+import type { Tool } from "@modelcontextprotocol/server";
 import { apiFetch } from "./api-client.js";
 import { DEFAULT_ENV_PREFIX, envName, processEnv, readEnv, type EnvSource } from "./env.js";
 import type { ChainTool } from "./chains.js";

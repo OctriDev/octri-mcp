@@ -95,7 +95,7 @@ import { processEnv } from "./env.js";
 import { runLogin, runLogout, systemKeychain, terminalIo, withKeychainCredential } from "./keychain.js";
 import { fetchOperationTools } from "./operations.js";
 import { createServer } from "./server.js";
-import { httpStartupRefusal, startSse, startStdio, startStreamableHttp } from "./transports.js";
+import { httpStartupRefusal, startSse, startStdio, startStreamableHttp, type ServerFactory } from "./transports.js";
 import { processUsageReporter } from "./usage.js";
 
 // The library surface, for hosts that build on this package and for the tests.
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
   // Code mode's sandbox, compiled once per process; the server falls back to
   // search mode if it cannot load.
   const codeSandbox = nodeCodeSandbox();
-  const makeServer = () =>
+  const makeServer: ServerFactory = (extra = {}) =>
     createServer({
       source: { kind: "live", apiUrl: config.apiUrl, projectId: config.projectId },
       ...(changeState !== undefined ? { changes: changeState } : {}),
@@ -182,6 +182,7 @@ async function main(): Promise<void> {
       ...(config.skipPrompts.size > 0 ? { skipPrompts: config.skipPrompts } : {}),
       practice: config.practice,
       codeSandbox,
+      ...(extra.writeCounter !== undefined ? { writeCounter: extra.writeCounter } : {}),
     });
 
   if (config.transport === "http" || config.transport === "streamable-http") {

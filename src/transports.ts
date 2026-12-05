@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import http from "node:http";
-import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { createMcpHandler, DEFAULT_MAX_REQUEST_BODY_SIZE, isLegacyRequest } from "@modelcontextprotocol/server";
+import type { Server, Transport } from "@modelcontextprotocol/server";
+import { NodeStreamableHTTPServerTransport, toNodeHandler, toWebRequest } from "@modelcontextprotocol/node";
+import type { NodeIncomingMessageLike } from "@modelcontextprotocol/node";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import { SSEServerTransport } from "@modelcontextprotocol/server-legacy/sse";
 
 import { HEALTH_BODY, httpRequestRefusal, refusalResponse } from "./http-guard.js";
+import { IdleWriteCounter, type WriteCounter } from "./limits.js";
 import { HTTP_SESSION_IDLE_MS, MAX_HTTP_SESSIONS } from "./session-limits.js";
 import type { TransportConfig } from "./config.js";
 
@@ -17,8 +19,11 @@ export { HTTP_SESSION_IDLE_MS, MAX_HTTP_SESSIONS } from "./session-limits.js";
 
 const MAX_SSE_SESSIONS = 64;
 
-/** A fresh server per session (SSE) or per request (Streamable HTTP). */
-export type ServerFactory = () => Server;
+/**
+ * A fresh server per session, or per request on 2026-07-28. A per-request
+ * server is handed the counter its caller's writes share (see WriteCounter).
+ */
+export type ServerFactory = (extra?: { writeCounter?: WriteCounter }) => Server;
 
 /** How the startup lines name the server: "Octri MCP server" unless a build says otherwise. */
 const DEFAULT_LABEL = "Octri MCP server";
@@ -100,17 +105,45 @@ export async function startSse(
 
 // ─── Stdio transport (local / Claude Desktop / Cursor) ────────────────────────
 
+/**
+ * stdio, for a client that starts the server itself. The client's opening
+ * message picks the protocol: a 2025 initialize, or a 2026-07-28 request.
+ */
 export async function startStdio(makeServer: ServerFactory): Promise<void> {
-  const server = makeServer();
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
+  serveStdio(() => makeServer());
+}
+
+// ─── Reading a request's body once ────────────────────────────────────────────
+
+/**
+ * A POST body, read once and parsed, so the request can be classified by the
+ * protocol it speaks and still be handed on. `undefined` for any other method.
+ */
+export async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes: number = DEFAULT_MAX_REQUEST_BODY_SIZE,
+): Promise<{ ok: true; body: unknown } | { ok: false; status: number; message: string }> {
+  if (req.method !== "POST") return { ok: true, body: undefined };
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
+    size += buffer.length;
+    if (size > maxBytes) return { ok: false, status: 413, message: "Request body too large." };
+    chunks.push(buffer);
+  }
+  try {
+    return { ok: true, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown };
+  } catch {
+    return { ok: false, status: 400, message: "Parse error: the body is not JSON." };
+  }
 }
 
 // ─── Streamable HTTP transport (current spec, for remote hosting) ─────────────
 
 interface HttpSession {
   server: Server;
-  transport: StreamableHTTPServerTransport;
+  transport: NodeStreamableHTTPServerTransport;
   lastSeen: number;
 }
 
@@ -161,6 +194,12 @@ export async function startStreamableHttp(
   // A pending sweep must never keep a stopped server alive.
   setInterval(() => void sweep(), 60_000).unref();
 
+  // 2026-07-28 requests carry no session: each is served by a fresh server.
+  // This server holds one set of credentials, so its 2026-07-28 callers are
+  // one caller, whose writes count against the owner's cap until it goes idle.
+  const modernWrites = new IdleWriteCounter(HTTP_SESSION_IDLE_MS);
+  const modern = toNodeHandler(createMcpHandler(() => makeServer({ writeCounter: modernWrites }), { legacy: "reject" }));
+
   const httpServer = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", `http://localhost:${config.port}`);
     // A container or load balancer probe carries no token, so the health check
@@ -188,6 +227,21 @@ export async function startStreamableHttp(
 
     void (async (): Promise<void> => {
       try {
+        const read = await readJsonBody(req);
+        if (!read.ok) {
+          rpcError(res, read.status, read.message);
+          return;
+        }
+        const body = read.body;
+        // The adapter's structural request type marks optional members without
+        // `| undefined`, which `exactOptionalPropertyTypes` will not match to
+        // Node's own IncomingMessage: the same object, narrowed here.
+        const incoming = req as unknown as NodeIncomingMessageLike;
+        if (!(await isLegacyRequest(await toWebRequest(incoming, body), body))) {
+          await modern(incoming, res, body);
+          return;
+        }
+
         const header = req.headers["mcp-session-id"];
         if (typeof header === "string" && header !== "") {
           const session = sessions.get(header);
@@ -199,7 +253,7 @@ export async function startStreamableHttp(
           session.lastSeen = Date.now();
           // GET opens the session's event stream, DELETE ends the session,
           // POST carries a message: the transport tells them apart.
-          await session.transport.handleRequest(req, res);
+          await session.transport.handleRequest(req, res, body);
           return;
         }
 
@@ -214,7 +268,7 @@ export async function startStreamableHttp(
         }
 
         const server = makeServer();
-        const transport = new StreamableHTTPServerTransport({
+        const transport = new NodeStreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (id) => {
             sessions.set(id, { server, transport, lastSeen: Date.now() });
@@ -229,7 +283,7 @@ export async function startStreamableHttp(
         // them as incompatible: an inconsistency inside the SDK's own types, so
         // it is narrowed here rather than worked around in the code around it.
         await server.connect(transport as Transport);
-        await transport.handleRequest(req, res);
+        await transport.handleRequest(req, res, body);
         // Not an initialize request: the transport refused it, no session was
         // opened, and nothing will ever reach this server again.
         if (transport.sessionId === undefined) await server.close();
@@ -249,7 +303,7 @@ export async function startStreamableHttp(
 
   process.stderr.write(
     `${label} (Streamable HTTP) listening on http://${config.host}:${config.port}\n` +
-      `  MCP endpoint: POST /mcp (sessions: route by the mcp-session-id header)\n` +
+      `  MCP endpoint: POST /mcp (2026-07-28 per request; 2025 sessions by the mcp-session-id header)\n` +
       `  Health check: GET  /health\n`,
   );
 }

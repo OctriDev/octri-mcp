@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import http from "node:http";
 import { after, before, describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createServer, loadConfig, loadUserPermissions, narrowToGroup, runDoctor, UnknownGroupError, UsageReporter } from "./core.js";
 
 import type { CreateServerOptions, OperationTool, ToolManifest } from "./core.js";
@@ -106,7 +102,7 @@ describe("createServer serving one group", () => {
       { capabilities: approval === undefined ? {} : { elicitation: {} } },
     );
     if (approval !== undefined) {
-      client.setRequestHandler(ElicitRequestSchema, async () => ({ action: approval, content: {} }));
+      client.setRequestHandler('elicitation/create', async () => ({ action: approval, content: {} }));
     }
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverSide), client.connect(clientSide)]);

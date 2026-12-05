@@ -1,8 +1,6 @@
-import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
-import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
+import { createMcpHandler, isLegacyRequest, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import type { Server, Transport } from "@modelcontextprotocol/server";
 import { loadConfig } from "./config.js";
 import { envList, type EnvSource } from "./env.js";
 import { HEALTH_BODY, httpRequestRefusal, refusalResponse, type RequestHeaders } from "./http-guard.js";
@@ -25,6 +23,10 @@ import { UsageReporter } from "./usage.js";
 // the middle of a call, the answer arrives on a second request, and both reach
 // the one server that asked. A Durable Object with a request in flight is kept
 // running, and waiting costs no CPU time, so the approval timeout holds.
+//
+// A 2026-07-28 request has no session: it carries everything it needs, so it
+// is served in the Worker itself by a server built for that one request, and
+// an approval goes back to the client as input_required rather than waiting.
 //
 // What this host does not do: the legacy HTTP+SSE transport (Streamable HTTP
 // only), or keep a session across a restart of its object (a redeploy, or
@@ -145,6 +147,8 @@ export interface OAuthHelpersLike {
 /** The parts of the provider's execution context the API handler reads. */
 export interface OAuthContextLike {
   props?: unknown;
+  /** The Worker's own `waitUntil`, on the execution context the provider passes through. */
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 /** The request path the MCP endpoint answers on, as the Node transport. */
@@ -346,8 +350,13 @@ export interface WorkerOAuthEnv extends WorkerEnv {
   OAUTH_PROVIDER: OAuthHelpersLike;
 }
 
+/** The part of a Worker's execution context this host uses. */
+export interface WorkerContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 export interface WorkerServer {
-  fetch(request: Request, env: WorkerEnv): Promise<Response>;
+  fetch(request: Request, env: WorkerEnv, ctx?: WorkerContextLike): Promise<Response>;
   McpSession: new (state: DurableObjectStateLike, env: Record<string, unknown>) => McpSessionObject;
   /**
    * OAuth mode, for `src/oauth.js`: `api` is the provider's `apiHandler` for
@@ -380,8 +389,79 @@ export function createWorkerServer(options: WorkerServerOptions): WorkerServer {
     return refusal === null ? json(200, HEALTH_BODY) : json(403, JSON.stringify({ error: `Forbidden: ${refusal}` }));
   }
 
-  /** Hands an authenticated request to its session's object, or a new one on initialize. */
-  async function toSession(request: Request, env: WorkerEnv, grant: WorkerGrant | undefined): Promise<Response> {
+  /**
+   * The server for one client: its credentials from the Worker's secrets, or
+   * from a sign-in's grant, and its limits from the Worker's variables.
+   */
+  function buildServer(env: Record<string, unknown>, grant: WorkerGrant | undefined): { server: Server; reporter: UsageReporter | undefined } {
+    const source: EnvSource = { prefix: envPrefix, vars: sessionVars(env, grant, credentialVars) };
+    const config = loadConfig([], source, octri !== undefined ? { apiUrl: octri.apiUrl } : {});
+    const reporter = config.telemetry && octri !== undefined ? new UsageReporter(octri.apiUrl) : undefined;
+    const server = createServer({
+      source: { kind: "static", manifest, ...(octri !== undefined ? { octri } : {}) },
+      branding,
+      env: source,
+      permissions: config.permissions,
+      ...(reporter !== undefined ? { reporter } : {}),
+      ...(config.group !== undefined ? { group: config.group } : {}),
+      ...(config.toolMode !== undefined ? { toolMode: config.toolMode } : {}),
+      practice: config.practice,
+      // Scripts run in this isolate, with the interpreters' own limits and a smaller heap.
+      ...(codeSandbox !== undefined ? { codeSandbox, codeLimits: WORKER_SANDBOX_LIMITS } : {}),
+      // Workers forbid compiling code at runtime, which the default (Ajv)
+      // does to check an approval prompt's answer.
+      jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
+    });
+    return { server, reporter };
+  }
+
+  /**
+   * A 2026-07-28 request, served here by a server built for it alone. It
+   * reports its calls once the answer is out.
+   */
+  async function serveModern(
+    request: Request,
+    parsedBody: unknown,
+    env: WorkerEnv,
+    grant: WorkerGrant | undefined,
+    ctx: WorkerContextLike | undefined,
+  ): Promise<Response> {
+    let reporter: UsageReporter | undefined;
+    const handler = createMcpHandler(
+      () => {
+        const built = buildServer(env, grant);
+        reporter = built.reporter;
+        return built.server;
+      },
+      { legacy: "reject", onerror: (err) => logLine(`Streamable HTTP error: ${String(err)}`) },
+    );
+    const response = await handler.fetch(request, { parsedBody });
+    if (reporter !== undefined) {
+      const flushing = reporter.flush();
+      if (ctx !== undefined) ctx.waitUntil(flushing);
+      else await flushing;
+    }
+    return response;
+  }
+
+  /**
+   * Hands an authenticated request to its session's object, or a new one on
+   * initialize. A 2026-07-28 request needs no session and is served here.
+   */
+  async function toSession(
+    request: Request,
+    env: WorkerEnv,
+    grant: WorkerGrant | undefined,
+    ctx?: WorkerContextLike,
+  ): Promise<Response> {
+    // A cap on writes per session needs a session to count in: with one set,
+    // 2026-07-28 requests go to the session path too, which refuses them, and
+    // the client opens a 2025 session instead.
+    if (manifest.limits?.writesPerSession === undefined) {
+      const parsedBody = request.method === "POST" ? await request.clone().json().catch(() => undefined) : undefined;
+      if (!(await isLegacyRequest(request.clone(), parsedBody))) return serveModern(request, parsedBody, env, grant, ctx);
+    }
+
     const namespace = env.MCP_SESSION;
     const forwarded = withGrant(request, grant);
     const sessionId = request.headers.get("mcp-session-id") ?? "";
@@ -398,7 +478,7 @@ export function createWorkerServer(options: WorkerServerOptions): WorkerServer {
     return namespace.get(namespace.newUniqueId()).fetch(forwarded);
   }
 
-  async function fetchHandler(request: Request, env: WorkerEnv): Promise<Response> {
+  async function fetchHandler(request: Request, env: WorkerEnv, ctx?: WorkerContextLike): Promise<Response> {
     const url = new URL(request.url);
     const vars = workerVars(env);
     const guard = guardFor(env);
@@ -419,7 +499,7 @@ export function createWorkerServer(options: WorkerServerOptions): WorkerServer {
       return json(status, JSON.stringify({ error: `Forbidden: ${refusal}` }), headers);
     }
 
-    return toSession(request, env, undefined);
+    return toSession(request, env, undefined, ctx);
   }
 
   /** `/mcp` in OAuth mode: the provider has checked the access token and decrypted its props. */
@@ -431,7 +511,8 @@ export function createWorkerServer(options: WorkerServerOptions): WorkerServer {
     // A token from another app on the same KV namespace, or a grant written
     // before this shape: sign in again.
     if (grant === undefined) return rpcError(401, "This access token carries no credentials. Sign in again.");
-    return toSession(request, env, grant);
+    const waitUntil = ctx.waitUntil;
+    return toSession(request, env, grant, waitUntil !== undefined ? { waitUntil: (p) => waitUntil.call(ctx, p) } : undefined);
   }
 
   const fields = credentialVars.map((name) => ({
@@ -569,24 +650,7 @@ export function createWorkerServer(options: WorkerServerOptions): WorkerServer {
 
     /** Opens the session on its initialize request. */
     private async open(request: Request, grant: WorkerGrant | undefined): Promise<Response> {
-      const source: EnvSource = { prefix: envPrefix, vars: sessionVars(this.env, grant, credentialVars) };
-      const config = loadConfig([], source, octri !== undefined ? { apiUrl: octri.apiUrl } : {});
-      const reporter = config.telemetry && octri !== undefined ? new UsageReporter(octri.apiUrl) : undefined;
-      const server = createServer({
-        source: { kind: "static", manifest, ...(octri !== undefined ? { octri } : {}) },
-        branding,
-        env: source,
-        permissions: config.permissions,
-        ...(reporter !== undefined ? { reporter } : {}),
-        ...(config.group !== undefined ? { group: config.group } : {}),
-        ...(config.toolMode !== undefined ? { toolMode: config.toolMode } : {}),
-        practice: config.practice,
-        // Scripts run in this isolate, with the interpreters' own limits and a smaller heap.
-        ...(codeSandbox !== undefined ? { codeSandbox, codeLimits: WORKER_SANDBOX_LIMITS } : {}),
-        // Workers forbid compiling code at runtime, which the default (Ajv)
-        // does to check an approval prompt's answer.
-        jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
-      });
+      const { server, reporter } = buildServer(this.env, grant);
       const transport = new WebStandardStreamableHTTPServerTransport({
         // The object's own id, so the next request finds its way back here.
         sessionIdGenerator: () => this.state.id.toString(),

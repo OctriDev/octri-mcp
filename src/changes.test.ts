@@ -3,11 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import {
   CHANGE_NOTE_MAX,
   CHANGE_NOTES_BUDGET,
@@ -89,7 +85,7 @@ async function connect(options: Partial<CreateServerOptions> & { manifest?: Tool
   const server = createServer({ source, env: { prefix: "ACME", vars: {} }, status: false, ...rest });
   const client = new Client({ name: "changes-test", version: "1" });
   const listChanged: number[] = [];
-  client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+  client.setNotificationHandler('notifications/tools/list_changed', () => {
     listChanged.push(Date.now());
   });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();

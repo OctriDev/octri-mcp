@@ -154,6 +154,12 @@ off, and publishes that from the MCP page. Reads run on their own by default and
 everything else asks first. An "ask first" call is shown to the user through MCP
 elicitation (Claude Code 2.1.76+, VS Code) with its method, URL and body, and is
 sent only on approval. A client that cannot ask is refused the call instead.
+On protocol revision 2026-07-28 the server cannot send the client a request, so
+the call's first answer is `input_required` with the prompt, and the client
+sends the call again with the user's answer. The call is checked before
+anything is sent, so the second request is the one that sends it. A code mode
+script cannot wait for that answer, so on that revision a call in a script
+that would ask first is refused, as for a client that cannot ask.
 
 These narrow what the owner allowed. Only `ALLOW` widens anything, and nothing
 brings back a tool the owner turned off:
@@ -165,7 +171,7 @@ brings back a tool the owner turned off:
 | `OCTRI_ALLOW_TOOLS=a,b` | `--allow-tools a,b` | Run these "ask first" tools without asking (`*` for all). Matches a tool's current name or its endpoint slug; after a rename, an old name asks again. |
 | `OCTRI_ALLOW_WRITES=1` | `--allow-writes` | Same as `OCTRI_ALLOW_TOOLS=*`. |
 | `OCTRI_DRY_RUN=1` | `--dry-run` | Build each call and return it to the agent unsent. |
-| `OCTRI_PRACTICE=1` | `--practice` | Practice mode: answer every call with fake data built from the API's documentation, keeping records the agent creates for the session. Nothing is sent and no credential is needed. The project's owner must turn practice mode on. |
+| `OCTRI_PRACTICE=1` | `--practice` | Practice mode: answer every call with fake data built from the API's documentation, keeping records the agent creates for the session. A 2026-07-28 client has no session, so each of its requests starts from the documented examples again. Nothing is sent and no credential is needed. The project's owner must turn practice mode on. |
 
 ### Tool groups
 
@@ -212,6 +218,13 @@ first work: the approval prompt goes out in the middle of a call and the
 answer comes back on another request. Sessions idle for 30 minutes are closed.
 Behind more than one replica, route by `mcp-session-id` (sticky sessions).
 Point a remote MCP client at `http://your-host:3000/mcp`.
+
+A client on protocol revision 2026-07-28 opens no session: each request is
+answered by a server built for it, so any replica can take it. When the project
+owner caps writes per session, this host counts that client's writes across its
+requests and starts over after 30 minutes without one. The Cloudflare Worker
+and Octri's hosted server keep such a project's clients on 2025 sessions,
+which they fall back to on their own.
 
 ### Legacy HTTP+SSE transport
 
@@ -301,6 +314,12 @@ await startStdio(() =>
 
 A static source serves Octri's documentation tools, and reports usage, only
 when it is given an Octri project (`octri: { apiUrl, projectId }`).
+
+`createServer` returns a `Server` from `@modelcontextprotocol/server` (MCP SDK
+v2). To serve revision 2026-07-28 over HTTP yourself, pass a factory to the
+SDK's `createMcpHandler`; give every server one `writeCounter` (such as
+`new IdleWriteCounter(30 * 60_000)`) so a cap on writes per session still holds
+across requests.
 
 ---
 

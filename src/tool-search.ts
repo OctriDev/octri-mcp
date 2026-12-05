@@ -1,5 +1,4 @@
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-
+import type { Tool } from "@modelcontextprotocol/server";
 import type { OperationTool } from "./operations.js";
 
 // ─── Tool listing mode ─────────────────────────────────────────────────────────

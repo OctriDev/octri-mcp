@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import {
   createServer,
   PRACTICE_BASE_URL,
@@ -125,7 +121,7 @@ async function connect(options: Partial<CreateServerOptions> & { manifest?: Tool
   });
   const client = new Client({ name: "practice-test", version: "1.0.0" }, { capabilities: { elicitation: {} } });
   let prompts = 0;
-  client.setRequestHandler(ElicitRequestSchema, async () => {
+  client.setRequestHandler('elicitation/create', async () => {
     prompts++;
     return { action: "accept", content: {} };
   });

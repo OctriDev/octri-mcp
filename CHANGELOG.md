@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+Breaking, so the next release is 2.0.0.
+
+- Built on MCP SDK v2 (`@modelcontextprotocol/server`, `/node` and
+  `/server-legacy` in place of `@modelcontextprotocol/sdk`). `createServer`
+  returns the v2 `Server`, so code that uses this package as a library and
+  touches SDK types needs the v2 packages too.
+- Serves protocol revision 2026-07-28 next to the 2025 revisions, over stdio,
+  Streamable HTTP (`MCP_TRANSPORT=http`) and the Cloudflare Worker. A client
+  that negotiates it holds no session.
+- On 2026-07-28 an ask-first call answers `input_required` with the approval
+  prompt; the client asks the user and sends the call again with the answer.
+  Code mode refuses a write that would ask, as for a client that cannot ask.
+- A cap on writes per session counts across a sessionless client's requests on
+  the HTTP host (`writeCounter` in `createServer`, `IdleWriteCounter`). The
+  Worker keeps a capped project's clients on 2025 sessions.
+- Practice mode keeps no records between a 2026-07-28 client's requests.
+
 - Search mode adds `call_read_tool` next to `call_tool` when a server has both
   reads and writes. It is marked read-only and not destructive, so a client can
   run it without asking, and it refuses an operation that changes data.

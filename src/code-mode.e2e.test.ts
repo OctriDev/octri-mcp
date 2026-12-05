@@ -3,11 +3,8 @@ import { existsSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client } from "@modelcontextprotocol/client";
 import type { McpToolsResponse, OperationTool } from "./operations.js";
 
 // Code mode end to end: the official MCP SDK client talks over stdio to the
@@ -167,7 +164,7 @@ for (const [label, entry] of entries) {
         });
         const client = new Client({ name: "code-mode-e2e", version: "1.0.0" }, { capabilities: { elicitation: {} } });
         let prompts = 0;
-        client.setRequestHandler(ElicitRequestSchema, async () => {
+        client.setRequestHandler('elicitation/create', async () => {
           prompts++;
           return { action: "accept", content: {} };
         });

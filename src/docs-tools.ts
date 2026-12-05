@@ -1,5 +1,4 @@
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-
+import type { Tool } from "@modelcontextprotocol/server";
 import { ApiError, apiFetch } from "./api-client.js";
 
 // ─── Tool schemas ──────────────────────────────────────────────────────────────

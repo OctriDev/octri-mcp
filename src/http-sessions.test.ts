@@ -5,12 +5,8 @@ import http, { type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import type { Transport } from "@modelcontextprotocol/client";
 import type { OperationTool } from "./index.js";
 
 // Self-hosted Streamable HTTP keeps a session per client. An "ask first" tool
@@ -96,14 +92,18 @@ describe("Streamable HTTP sessions", () => {
     metadata.close();
   });
 
-  async function connect(approval?: "accept" | "decline") {
+  // `modern`: a client on the 2026-07-28 revision, which holds no session.
+  async function connect(approval?: "accept" | "decline", modern = false) {
     const client = new Client(
       { name: "http-sessions", version: "1" },
-      { capabilities: approval === undefined ? {} : { elicitation: {} } },
+      {
+        capabilities: approval === undefined ? {} : { elicitation: {} },
+        ...(modern ? { versionNegotiation: { mode: { pin: "2026-07-28" } } } : {}),
+      },
     );
     const prompts: string[] = [];
     if (approval !== undefined) {
-      client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      client.setRequestHandler('elicitation/create', async (request) => {
         prompts.push(request.params.message);
         return { action: approval, content: {} };
       });
@@ -129,6 +129,34 @@ describe("Streamable HTTP sessions", () => {
     const result = await client.callTool({ name: "deletePet", arguments: {} });
     assert.equal(result.isError, true);
     assert.match(JSON.stringify(result.content), /declined/);
+    assert.equal(hits.length, before);
+    await client.close();
+  });
+
+  it("serves a 2026-07-28 client with no session, asking with input_required", async () => {
+    const before = hits.length;
+    const declining = await connect("decline", true);
+    assert.equal(declining.client.getNegotiatedProtocolVersion(), "2026-07-28");
+    assert.equal(declining.transport.sessionId, undefined);
+    const declined = await declining.client.callTool({ name: "deletePet", arguments: {} });
+    assert.equal(declined.isError, true);
+    assert.equal(hits.length, before);
+    await declining.client.close();
+
+    const approving = await connect("accept", true);
+    const sent = await approving.client.callTool({ name: "deletePet", arguments: {} });
+    assert.notEqual(sent.isError, true, JSON.stringify(sent.content));
+    assert.match(approving.prompts[0] ?? "", /DELETE http:\/\/127\.0\.0\.1:\d+\/deletePet/);
+    // Asked before anything was sent, so the answered retry sends it once.
+    assert.deepEqual(hits.slice(before), ["DELETE /deletePet"]);
+    await approving.client.close();
+  });
+
+  it("refuses an ask-first tool to a 2026-07-28 client that cannot ask", async () => {
+    const before = hits.length;
+    const { client } = await connect(undefined, true);
+    const result = await client.callTool({ name: "deletePet", arguments: {} });
+    assert.equal(result.isError, true);
     assert.equal(hits.length, before);
     await client.close();
   });

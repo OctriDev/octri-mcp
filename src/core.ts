@@ -102,6 +102,8 @@ export {
   LIMIT_WINDOW_MS,
   limitResult,
   MemoryCallLimiter,
+  IdleWriteCounter,
+  MemoryWriteCounter,
   perMinuteCap,
   processCallLimiter,
   SessionLimits,
@@ -110,6 +112,7 @@ export {
   type LimitHit,
   type ToolLimits,
   type WindowCount,
+  type WriteCounter,
 } from "./limits.js";
 export {
   changeNote,

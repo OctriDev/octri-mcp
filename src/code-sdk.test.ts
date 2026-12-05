@@ -9,7 +9,7 @@ import type { OperationTool } from "./operations.js";
 // The SDK surface a code mode script sees: call paths, keyword names, and the
 // signatures describe_sdk prints.
 
-function op(name: string, properties: Record<string, object> = {}, required: string[] = []): OperationTool {
+function op(name: string, properties: NonNullable<OperationTool["inputSchema"]["properties"]> = {}, required: string[] = []): OperationTool {
   return {
     slug: `slug-${name}`,
     name,

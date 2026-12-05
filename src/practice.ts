@@ -10,8 +10,7 @@
 // session on every host (a hosted session, a Worker Durable Object, one stdio
 // process), so two sessions never see each other's records.
 
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-
+import type { Tool } from "@modelcontextprotocol/server";
 import type { ChainTool } from "./chains.js";
 import type { McpToolsResponse, OperationTool } from "./operations.js";
 import { generateField, generateFromSchema, schemaType, seedFrom, type JsonSchema } from "./practice-schema.js";

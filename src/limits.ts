@@ -117,19 +117,80 @@ export function processCallLimiter(): CallLimiter {
 }
 
 /**
- * The checks one server session runs before and after the approval prompt.
- * Writes are counted per session here; calls per minute through the limiter.
+ * Where a session's writes are counted. The default counts in the server, which
+ * serves one session. A 2026-07-28 request has no session and gets a server of
+ * its own, so a host serving that revision passes a counter that one caller's
+ * requests share.
  */
-export class SessionLimits {
-  private writes = 0;
+export interface WriteCounter {
+  /** The writes counted so far. */
+  used(): Promise<number>;
+  /** Adds one when the count is under `max`, in one step, so two requests cannot both take the last. */
+  take(max: number): Promise<{ count: number; allowed: boolean }>;
+}
+
+/** Counts in memory: one server, one session. */
+export class MemoryWriteCounter implements WriteCounter {
+  private count = 0;
+
+  used(): Promise<number> {
+    return Promise.resolve(this.count);
+  }
+
+  take(max: number): Promise<{ count: number; allowed: boolean }> {
+    if (this.count >= max) return Promise.resolve({ count: this.count, allowed: false });
+    this.count += 1;
+    return Promise.resolve({ count: this.count, allowed: true });
+  }
+}
+
+/**
+ * Counts in memory and starts over once no write was counted for `idleMs`:
+ * the "session" of a caller whose requests carry none (2026-07-28), the way a
+ * 2025 session ends when it goes idle.
+ */
+export class IdleWriteCounter implements WriteCounter {
+  private count = 0;
+  private last = 0;
 
   constructor(
-    private readonly limiter: CallLimiter,
+    private readonly idleMs: number,
     private readonly now: () => number = Date.now,
   ) {}
 
-  get writesUsed(): number {
-    return this.writes;
+  private current(): number {
+    if (this.count > 0 && this.now() - this.last > this.idleMs) this.count = 0;
+    return this.count;
+  }
+
+  used(): Promise<number> {
+    return Promise.resolve(this.current());
+  }
+
+  take(max: number): Promise<{ count: number; allowed: boolean }> {
+    const count = this.current();
+    if (count >= max) return Promise.resolve({ count, allowed: false });
+    this.count = count + 1;
+    this.last = this.now();
+    return Promise.resolve({ count: this.count, allowed: true });
+  }
+}
+
+/**
+ * The checks one server session runs before and after the approval prompt.
+ * Writes are counted per session through the write counter; calls per minute
+ * through the limiter.
+ */
+export class SessionLimits {
+  constructor(
+    private readonly limiter: CallLimiter,
+    private readonly now: () => number = Date.now,
+    private readonly writes: WriteCounter = new MemoryWriteCounter(),
+  ) {}
+
+  /** The writes this session has made, as far as the cap counts them. */
+  writesUsed(): Promise<number> {
+    return this.writes.used();
   }
 
   /**
@@ -145,8 +206,11 @@ export class SessionLimits {
   ): Promise<LimitHit | undefined> {
     if (limits === undefined) return undefined;
     const writes = tools.filter((t) => isWriteCall(t, limits)).length;
-    if (limits.writesPerSession !== undefined && writes > 0 && this.writes + writes > limits.writesPerSession) {
-      return { limit: "writes_per_session", tool: reportAs, max: limits.writesPerSession, count: this.writes };
+    if (limits.writesPerSession !== undefined && writes > 0) {
+      const used = await this.writes.used();
+      if (used + writes > limits.writesPerSession) {
+        return { limit: "writes_per_session", tool: reportAs, max: limits.writesPerSession, count: used };
+      }
     }
     // A tool a chain calls twice needs room for both.
     const perTool = new Map<string, { tool: LimitSubject; calls: number }>();
@@ -175,8 +239,10 @@ export class SessionLimits {
   async take(projectId: string, tool: LimitSubject, limits: ToolLimits | undefined): Promise<LimitHit | undefined> {
     if (limits === undefined) return undefined;
     const write = isWriteCall(tool, limits);
-    if (write && limits.writesPerSession !== undefined && this.writes >= limits.writesPerSession) {
-      return { limit: "writes_per_session", tool: tool.name, max: limits.writesPerSession, count: this.writes };
+    const cap = write ? limits.writesPerSession : undefined;
+    if (cap !== undefined) {
+      const used = await this.writes.used();
+      if (used >= cap) return { limit: "writes_per_session", tool: tool.name, max: cap, count: used };
     }
     const max = perMinuteCap(tool, limits);
     if (max !== undefined) {
@@ -185,8 +251,12 @@ export class SessionLimits {
         return { limit: "calls_per_minute", tool: tool.name, max, count: window.count, resetAtMs: window.resetAtMs };
       }
     }
-    // Counted only once nothing else can refuse it, so a refusal never uses a write.
-    if (write) this.writes += 1;
+    // Counted only once nothing else can refuse it, so a refusal never uses a
+    // write. Taken in one step: another request may have used the last since.
+    if (cap !== undefined) {
+      const taken = await this.writes.take(cap);
+      if (!taken.allowed) return { limit: "writes_per_session", tool: tool.name, max: cap, count: taken.count };
+    }
     return undefined;
   }
 

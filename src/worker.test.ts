@@ -4,12 +4,9 @@ import { once } from "node:events";
 import http, { type Server } from "node:http";
 import { after, before, describe, it } from "node:test";
 
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/client/validators/cf-worker";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import type { Transport } from "@modelcontextprotocol/client";
 import {
   createWorkerServer,
   credentialLabel,
@@ -147,17 +144,22 @@ describe("Cloudflare Worker host", () => {
     octriApi.close();
   });
 
-  const call = (request: Request) => worker.fetch(request, env);
+  const call = (request: Request) => worker.fetch(request, env, { waitUntil: (promise) => { pending.push(promise); } });
 
-  async function connect(options: { approval?: "accept" | "decline"; token?: string } = {}) {
+  // `modern`: a client on the 2026-07-28 revision, which holds no session.
+  async function connect(options: { approval?: "accept" | "decline"; token?: string; modern?: boolean } = {}) {
     const client = new Client(
       { name: "worker-test", version: "1" },
-      { jsonSchemaValidator: CLIENT_VALIDATOR, capabilities: options.approval === undefined ? {} : { elicitation: {} } },
+      {
+        jsonSchemaValidator: CLIENT_VALIDATOR,
+        capabilities: options.approval === undefined ? {} : { elicitation: {} },
+        ...(options.modern === true ? { versionNegotiation: { mode: { pin: "2026-07-28" } } } : {}),
+      },
     );
     const prompts: string[] = [];
     if (options.approval !== undefined) {
       const answer = options.approval;
-      client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      client.setRequestHandler('elicitation/create', async (request) => {
         prompts.push(request.params.message);
         return { action: answer, content: {} };
       });
@@ -323,13 +325,44 @@ describe("Cloudflare Worker host", () => {
     }
   });
 
+  it("serves a 2026-07-28 client on the Worker itself, asking with input_required", async () => {
+    const before = hits.length;
+    const objects = namespace.objects.size;
+    const declining = await connect({ approval: "decline", modern: true });
+    assert.equal(declining.client.getNegotiatedProtocolVersion(), "2026-07-28");
+    const declined = await declining.client.callTool({ name: "deletePet", arguments: {} });
+    assert.equal(declined.isError, true);
+    assert.equal(hits.length, before);
+    await declining.client.close();
+
+    const approving = await connect({ approval: "accept", modern: true });
+    const sent = await approving.client.callTool({ name: "deletePet", arguments: {} });
+    assert.notEqual(sent.isError, true, JSON.stringify(sent.content));
+    assert.equal(approving.prompts.length, 1);
+    assert.deepEqual(hits.slice(before), ["DELETE /deletePet key-123"]);
+    await approving.client.close();
+    // No Durable Object was opened for either client.
+    assert.equal(namespace.objects.size, objects);
+
+    // Each request's usage goes out through waitUntil once it is answered.
+    await Promise.all(pending);
+    const reported = reports.filter((r) => r.startsWith("POST /public/mcp/proj1/events")).join("\n");
+    assert.match(reported, /"outcome":"declined"/);
+  });
+
+  it("refuses a 2026-07-28 client the wrong token", async () => {
+    await assert.rejects(connect({ modern: true, token: "wrong" }));
+  });
+
   it("reports usage to the Octri project when a session closes", async () => {
+    // Only this session's report: earlier tests report into the same list.
+    const from = reports.length;
     const { client, transport } = await connect();
     await client.callTool({ name: "listPets", arguments: {} });
     await transport.terminateSession();
     await client.close();
     await Promise.all(pending);
-    const report = reports.find((r) => r.startsWith("POST /public/mcp/proj1/events"));
+    const report = reports.slice(from).find((r) => r.startsWith("POST /public/mcp/proj1/events"));
     assert.ok(report !== undefined, reports.join("\n"));
     assert.match(report, /"tool":"listPets"/);
     assert.match(report, /"outcome":"ok"/);
@@ -401,7 +434,7 @@ describe("Cloudflare Worker host: code mode", () => {
       hits.length = 0;
       const client = new Client({ name: "worker-code", version: "1" }, { jsonSchemaValidator: CLIENT_VALIDATOR, capabilities: { elicitation: {} } });
       let prompts = 0;
-      client.setRequestHandler(ElicitRequestSchema, async () => {
+      client.setRequestHandler('elicitation/create', async () => {
         prompts++;
         return { action: "accept", content: {} };
       });
@@ -467,7 +500,7 @@ describe("Cloudflare Worker host, OAuth mode", () => {
     );
     const prompts: string[] = [];
     if (options.approval !== undefined) {
-      client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      client.setRequestHandler('elicitation/create', async (request) => {
         prompts.push(request.params.message);
         return { action: "accept", content: {} };
       });

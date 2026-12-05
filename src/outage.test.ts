@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import http from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import {
   chainStatus,
   clearStatusCache,
@@ -354,7 +350,7 @@ describe("outage-aware tools", () => {
     monitor.status = { enabled: true, available: true, origin, operations: {} };
     const client = await connect();
     let changed = 0;
-    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+    client.setNotificationHandler('notifications/tools/list_changed', () => {
       changed += 1;
     });
     await client.listTools();

@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import type { Transport } from "@modelcontextprotocol/client";
 import {
   codeModeTools,
   createServer,
@@ -156,29 +154,51 @@ const manifest = (extra: Partial<ToolManifest> = {}): ToolManifest => ({
 const text = (result: unknown) => ((result as { content: { type: string; text: string }[] }).content[0]?.text ?? "") as string;
 
 async function connect(
-  options: Partial<CreateServerOptions> & { manifest?: ToolManifest; answer?: "accept" | "decline"; elicitation?: boolean; noSandbox?: true } = {},
+  options: Partial<CreateServerOptions> & {
+    manifest?: ToolManifest;
+    answer?: "accept" | "decline";
+    elicitation?: boolean;
+    noSandbox?: true;
+    /** Connect on the 2026-07-28 revision: a server per request, behind the SDK's HTTP handler. */
+    modern?: true;
+  } = {},
 ) {
-  const { manifest: m, answer = "accept", elicitation = true, noSandbox, ...rest } = options;
+  const { manifest: m, answer = "accept", elicitation = true, noSandbox, modern, ...rest } = options;
   const events: CallEvent[] = [];
   const reporter = { record: (_projectId: string, event: CallEvent) => events.push(event) } as unknown as UsageReporter;
-  const server = createServer({
-    source: { kind: "static", manifest: m ?? manifest(), octri: { apiUrl: "http://127.0.0.1:9", projectId: "p1", docs: false } },
-    env: { prefix: "OCTRI", vars: { OCTRI_API_TOKEN: SECRET } },
-    status: false,
-    reporter,
-    ...(noSandbox === true ? {} : { codeSandbox: sandbox }),
-    ...rest,
-  });
-  const client = new Client({ name: "code-mode-test", version: "1.0.0" }, { capabilities: elicitation ? { elicitation: {} } : {} });
+  const build = () =>
+    createServer({
+      source: { kind: "static", manifest: m ?? manifest(), octri: { apiUrl: "http://127.0.0.1:9", projectId: "p1", docs: false } },
+      env: { prefix: "OCTRI", vars: { OCTRI_API_TOKEN: SECRET } },
+      status: false,
+      reporter,
+      ...(noSandbox === true ? {} : { codeSandbox: sandbox }),
+      ...rest,
+    });
+  const client = new Client(
+    { name: "code-mode-test", version: "1.0.0" },
+    {
+      capabilities: elicitation ? { elicitation: {} } : {},
+      ...(modern === true ? { versionNegotiation: { mode: { pin: "2026-07-28" } } } : {}),
+    },
+  );
   const prompts: string[] = [];
   if (elicitation) {
-    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+    client.setRequestHandler('elicitation/create', async (request) => {
       prompts.push(String((request.params as { message?: string }).message ?? ""));
       return { action: answer, content: {} };
     });
   }
+  if (modern === true) {
+    const handler = createMcpHandler(build, { legacy: "reject" });
+    const transport = new StreamableHTTPClientTransport(new URL("http://modern.test/mcp"), {
+      fetch: (url, init) => handler.fetch(new Request(url, init)),
+    });
+    await client.connect(transport as Transport);
+    return { client, prompts, events };
+  }
   const [a, b] = InMemoryTransport.createLinkedPair();
-  await server.connect(a);
+  await build().connect(a);
   await client.connect(b);
   return { client, prompts, events };
 }
@@ -349,6 +369,20 @@ describe("code mode: run_code", () => {
           : `try:\n    client.pets.create(body={'name': 'X'})\nexcept ApprovalRequired:\n    return 'ApprovalRequired'`;
       assert.match(text(await run(client, language, code)), /"ApprovalRequired"/);
       assert.deepEqual(received, []);
+    });
+
+    it(`${language}: on the 2026-07-28 revision a write that needs approval raises ApprovalRequired, sending nothing`, async () => {
+      // A script cannot wait for an answer that only a new request brings, so
+      // it is refused as for a client that cannot ask; reads still run.
+      const { client, prompts } = await connect({ modern: true });
+      assert.equal(client.getNegotiatedProtocolVersion(), "2026-07-28");
+      const code =
+        language === "typescript"
+          ? `const all = await client.pets.list({ limit: 1 }); try { await client.pets.create({ body: { name: "X" } }); } catch (e) { return [all.length, e.name]; }`
+          : `all_pets = client.pets.list(limit=1)\ntry:\n    client.pets.create(body={'name': 'X'})\nexcept ApprovalRequired:\n    return [len(all_pets), 'ApprovalRequired']`;
+      assert.match(text(await run(client, language, code)), /1,\s*"ApprovalRequired"/);
+      assert.deepEqual(prompts, []);
+      assert.deepEqual(received, ["GET /pets?limit=1"]);
     });
 
     it(`${language}: a failed call raises ApiError with the status and the body as data`, async () => {

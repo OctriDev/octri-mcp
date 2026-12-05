@@ -1,16 +1,5 @@
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import {
-  CallToolRequestSchema,
-  GetPromptRequestSchema,
-  ListPromptsRequestSchema,
-  ListResourcesRequestSchema,
-  ListResourceTemplatesRequestSchema,
-  ListToolsRequestSchema,
-  ReadResourceRequestSchema,
-  type RequestId,
-  type Tool,
-} from "@modelcontextprotocol/sdk/types.js";
-import type { jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
+import { CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, inputRequired, inputResponse, Server } from "@modelcontextprotocol/server";
+import type { ClientCapabilities, RequestId, ServerContext, Tool, jsonSchemaValidator } from "@modelcontextprotocol/server";
 
 import { runChain, type ChainGate, type ChainStep, type ChainTool } from "./chains.js";
 import {
@@ -63,6 +52,7 @@ import {
 import {
   APPROVAL_NOTE,
   APPROVAL_TIMEOUT_MS,
+  ApprovalPending,
   chainGate,
   chainKey,
   chainNeedsApproval,
@@ -99,6 +89,7 @@ import {
   type AuditEvent,
   type CallLimiter,
   type LimitHit,
+  type WriteCounter,
 } from "./limits.js";
 import { findResource, listResources, readResource } from "./resources.js";
 import {
@@ -170,6 +161,70 @@ export interface OctriProject {
 export type ToolSource =
   | ({ kind: "live" } & OctriProject)
   | { kind: "static"; manifest: ToolManifest; octri?: OctriProject };
+
+// ─── Approval on a 2026-07-28 request ────────────────────────────────────────
+//
+// That revision has no server-to-client requests, so an "ask first" call ends
+// with input_required: the approval prompt as an elicitation, and state that
+// names which prompt it was. The client asks the person and retries the call
+// with the answer; the retry runs the gate again, which finds the answer for
+// the same prompt and goes on. Both gates ask once, before anything is sent,
+// so the first round sends nothing.
+//
+// The state is not sealed. It grants nothing: the answer itself comes from the
+// client, as an elicitation answer always has. It only ties that answer to the
+// request it was asked about, so changed arguments ask again.
+
+/** The input_required key the approval prompt travels under. */
+const APPROVAL_INPUT = "approval";
+
+interface ApprovalState {
+  v: 1;
+  /** SHA-256 of the prompt, so an answer only approves the request it was asked about. */
+  prompt: string;
+  /** Epoch ms after which the answer no longer counts. */
+  expires: number;
+}
+
+/** What a 2026-07-28 tool call brings to the approval gates. */
+interface ModernCall {
+  /** The capabilities the request declared, in place of a handshake's. */
+  capabilities: ClientCapabilities | undefined;
+  /** The person's answer from the previous round, if the call is a retry. */
+  answered?: { prompt: string; action: "accept" | "decline" | "cancel" };
+}
+
+/** What a 2026-07-28 request's envelope says about the client; undefined on a 2025 session. */
+function envelopeOf(ctx: ServerContext): { capabilities: ClientCapabilities | undefined; name: string | undefined } | undefined {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+  if (envelope === undefined) return undefined;
+  const info = envelope[CLIENT_INFO_META_KEY] as { name?: unknown } | undefined;
+  return {
+    capabilities: envelope[CLIENT_CAPABILITIES_META_KEY] as ClientCapabilities | undefined,
+    name: typeof info?.name === "string" ? info.name : undefined,
+  };
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The answer a retried 2026-07-28 call carries, when its state is current. */
+function answeredApproval(ctx: ServerContext, now: number): ModernCall["answered"] {
+  const raw = ctx.mcpReq.requestState();
+  if (typeof raw !== "string") return undefined;
+  let state: Partial<ApprovalState>;
+  try {
+    state = JSON.parse(raw) as Partial<ApprovalState>;
+  } catch {
+    return undefined;
+  }
+  if (state.v !== 1 || typeof state.prompt !== "string" || typeof state.expires !== "number" || state.expires < now) return undefined;
+  const answer = inputResponse(ctx.mcpReq.inputResponses, APPROVAL_INPUT);
+  if (answer.kind !== "elicit") return undefined;
+  return { prompt: state.prompt, action: answer.action };
+}
 
 export interface ServerBranding {
   /** The server's name in the MCP handshake: a stable identifier. */
@@ -297,6 +352,13 @@ export interface CreateServerOptions {
    * sessions. The hosted server passes one every instance shares.
    */
   limiter?: CallLimiter;
+  /**
+   * Counts writes per session for the owner's cap. Default: in this server,
+   * which serves one session. A host serving 2026-07-28 requests, each on a
+   * server of its own, passes one that a caller's requests share; without
+   * one, it should not serve that revision when the owner set the cap.
+   */
+  writeCounter?: WriteCounter;
 }
 
 /** The env a practice session reads: no base URL override and no credential, so none can reach a request. */
@@ -593,7 +655,7 @@ export function createServer(options: CreateServerOptions): Server {
   const runLimits: RunLimits = DEFAULT_RUN_LIMITS;
   // The owner's safety limits: writes are counted for this session, calls per
   // minute through the limiter.
-  const sessionLimits = new SessionLimits(options.limiter ?? processCallLimiter());
+  const sessionLimits = new SessionLimits(options.limiter ?? processCallLimiter(), Date.now, options.writeCounter);
   /** An opaque id that groups this session's audit entries. */
   const auditSession = globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 24);
 
@@ -659,10 +721,18 @@ export function createServer(options: CreateServerOptions): Server {
     },
   );
 
+  // Who the client says it is: from the handshake on a 2025 session, from each
+  // request's envelope on 2026-07-28 (one request per server there).
+  let envelopeClient: string | undefined;
+  const noteClient = (ctx: ServerContext) => {
+    envelopeClient = envelopeOf(ctx)?.name ?? envelopeClient;
+  };
+  const clientName = () => server.getClientVersion()?.name ?? envelopeClient;
+
   /** One usage event, when there is somewhere to send it. */
   const record = (projectId: string, event: Omit<CallEvent, "at" | "client" | "group"> & { at?: string }) => {
     if (reporter === undefined || projectId === "") return;
-    const client = server.getClientVersion()?.name;
+    const client = clientName();
     reporter.record(projectId, {
       ...event,
       ...(group !== undefined ? { group } : {}),
@@ -676,7 +746,7 @@ export function createServer(options: CreateServerOptions): Server {
     event: Omit<AuditEvent, "at" | "client" | "group" | "session"> & { at?: string },
   ) => {
     if (reporter === undefined || projectId === "") return;
-    const client = server.getClientVersion()?.name;
+    const client = clientName();
     reporter.audit(projectId, {
       ...event,
       ...(group !== undefined ? { group } : {}),
@@ -898,7 +968,7 @@ export function createServer(options: CreateServerOptions): Server {
   const servesPracticeControl = (data: ToolManifest) =>
     practiceOn && data.practice !== undefined && findServedTool(data, PRACTICE_CONTROL) === undefined;
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler('tools/list', async () => {
     // Docs tools are always available; operation tools are config-derived and
     // fetched live. If the endpoint is unreachable, degrade to docs tools only.
     let opTools: Tool[] = [];
@@ -1009,9 +1079,18 @@ export function createServer(options: CreateServerOptions): Server {
     onOperation?: (result: OperationResult) => void,
     /** The client request this call answers: an approval prompt is sent as part of it. */
     relatedRequestId?: RequestId,
+    /** Set on a 2026-07-28 request, which asks for approval with input_required instead. */
+    modern?: ModernCall,
   ) => {
     const { name, arguments: args } = request.params;
-    const askHere = (message: string) => ask(message, relatedRequestId);
+    const askHere =
+      modern === undefined
+        ? (message: string) => ask(message, relatedRequestId)
+        : async (message: string) => {
+            if (modern.answered !== undefined && modern.answered.prompt === (await sha256Hex(message))) return modern.answered.action;
+            throw new ApprovalPending(message);
+          };
+    const capabilitiesHere = () => (modern === undefined ? server.getClientCapabilities() : modern.capabilities);
     const a = (args ?? {}) as Record<string, unknown>;
 
     // Allow per-call projectId override; fall back to env/flag default. A
@@ -1036,7 +1115,7 @@ export function createServer(options: CreateServerOptions): Server {
     const startedAt = Date.now();
     const report = (outcome: CallOutcome) => {
       if (counted === undefined || reporter === undefined || projectId === "") return;
-      const client = server.getClientVersion()?.name;
+      const client = clientName();
       reporter.record(projectId, {
         tool: counted,
         ...(countedSlug !== undefined && countedSlug !== "" ? { slug: countedSlug.slice(0, 512) } : {}),
@@ -1099,7 +1178,7 @@ export function createServer(options: CreateServerOptions): Server {
         // Practice sends nothing real, so it asks nothing.
         const approvalGate = practiceOn
           ? undefined
-          : chainGate(chain, permissions, { capabilities: () => server.getClientCapabilities(), ask: askHere }, env.prefix);
+          : chainGate(chain, permissions, { capabilities: capabilitiesHere, ask: askHere }, env.prefix);
         const limits = limitsOf(data);
         const approval = approvalOf(chainNeedsApproval(chain, permissions), chainNeedsApproval(chain, unallowed));
         let chainHit: { hit: LimitHit; step?: string } | undefined;
@@ -1238,7 +1317,7 @@ export function createServer(options: CreateServerOptions): Server {
       if (refused !== undefined) return refused;
       const approvalGate = practiceOn
         ? undefined
-        : sendGate(tool, permissions, { capabilities: () => server.getClientCapabilities(), ask: askHere }, env.prefix);
+        : sendGate(tool, permissions, { capabilities: capabilitiesHere, ask: askHere }, env.prefix);
       const limits = limitsOf(data);
       let hit: LimitHit | undefined;
       /** Set once a request was built: only then is there a write to audit. */
@@ -1408,7 +1487,7 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
           if (languages.length > 0) {
             counted = name;
             const answer =
-              name === DESCRIBE_SDK ? describeSdk(data, languages, a) : await runCode(data, languages, a, relatedRequestId);
+              name === DESCRIBE_SDK ? describeSdk(data, languages, a) : await runCode(data, languages, a, relatedRequestId, modern);
             report(answer.isError === true ? "error" : "ok");
             return answer;
           }
@@ -1422,6 +1501,8 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
       report("ok");
       return safeResult(text);
     } catch (err) {
+      // Not a failure: the call stops here and asks for approval (see ApprovalPending).
+      if (err instanceof ApprovalPending) throw err;
       report("error");
       const message = err instanceof Error ? err.message : String(err);
       return safeResult(`Error: ${message}`, true);
@@ -1466,6 +1547,7 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
     languages: CodeLanguage[],
     a: Record<string, unknown>,
     relatedRequestId?: RequestId,
+    modern?: ModernCall,
   ) => {
     const language = pickLanguage(languages, a["language"]);
     if (!isCodeLanguage(language)) return textResult(language, true);
@@ -1509,6 +1591,10 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
           op = r;
         },
         relatedRequestId,
+        // A script cannot stop halfway for a 2026-07-28 round trip and carry on
+        // where it was, so there a write that needs approval is refused, as on
+        // a client that cannot ask.
+        modern !== undefined ? { capabilities: undefined } : undefined,
       );
       const first = answer.content[0];
       const text = first !== undefined && first.type === "text" ? first.text : "";
@@ -1551,8 +1637,30 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
     };
   };
 
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const result = await callTool(request, undefined, extra.requestId);
+  server.setRequestHandler('tools/call', async (request, ctx) => {
+    noteClient(ctx);
+    // A 2026-07-28 request carries the per-request envelope; a 2025 session's do not.
+    const envelope = envelopeOf(ctx);
+    const answered = envelope === undefined ? undefined : answeredApproval(ctx, Date.now());
+    const modern: ModernCall | undefined =
+      envelope === undefined ? undefined : { capabilities: envelope.capabilities, ...(answered !== undefined ? { answered } : {}) };
+    let result: Awaited<ReturnType<typeof callTool>>;
+    try {
+      result = await callTool(request, undefined, ctx.mcpReq.id, modern);
+    } catch (err) {
+      if (!(err instanceof ApprovalPending)) throw err;
+      const state: ApprovalState = { v: 1, prompt: await sha256Hex(err.prompt), expires: Date.now() + APPROVAL_TIMEOUT_MS };
+      return inputRequired({
+        inputRequests: {
+          [APPROVAL_INPUT]: inputRequired.elicit({
+            mode: "form",
+            message: redact(err.prompt),
+            requestedSchema: { type: "object", properties: {} },
+          }),
+        },
+        requestState: JSON.stringify(state),
+      });
+    }
     // Documentation answers are real; everything else in practice is not.
     return practiceOn && !servesDocs(request.params.name) ? markPractice(result) : result;
   });
@@ -1576,12 +1684,13 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
 
   const servedPrompts = (all: PromptTemplate[]) => all.filter((p) => options.skipPrompts?.has(p.name) !== true);
 
-  server.setRequestHandler(ListPromptsRequestSchema, async () => {
+  server.setRequestHandler('prompts/list', async () => {
     const data = await loadQuietly();
     return { prompts: listPrompts(servedPrompts(data?.prompts ?? [])) };
   });
 
-  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+  server.setRequestHandler('prompts/get', async (request, ctx) => {
+    noteClient(ctx);
     const data = await loadQuietly();
     const prompts = servedPrompts(data?.prompts ?? []);
     const result = getPrompt(prompts, request.params.name, request.params.arguments ?? {});
@@ -1592,7 +1701,7 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
     return result;
   });
 
-  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+  server.setRequestHandler('resources/list', async () => {
     if (!servesResources) return { resources: [] };
     const data = await loadQuietly();
     return { resources: listResources(data?.resources ?? []) };
@@ -1601,9 +1710,9 @@ Input schema for ${tool.name}: ${JSON.stringify(tool.inputSchema)}`
   // Every resource is listed by its full URI, so there are no templates. The
   // capability is declared, though, and a client that asks must get an empty
   // list, not "Method not found".
-  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({ resourceTemplates: [] }));
+  server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: [] }));
 
-  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+  server.setRequestHandler('resources/read', async (request) => {
     const data = servesResources ? await loadQuietly() : undefined;
     const resource = findResource(data?.resources ?? [], request.params.uri);
     const projectId = home?.projectId ?? "";

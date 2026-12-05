@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import http from "node:http";
 import { after, before, describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import {
   createServer,
   loadUserPermissions,
@@ -210,7 +206,7 @@ describe("chained tools on a server", () => {
       { capabilities: approval === undefined ? {} : { elicitation: {} } },
     );
     if (approval !== undefined) {
-      client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      client.setRequestHandler('elicitation/create', async (request) => {
         prompts.push(String(request.params.message));
         return { action: approval, content: {} };
       });

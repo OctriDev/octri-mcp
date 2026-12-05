@@ -1,5 +1,4 @@
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-
+import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { apiFetch } from "./api-client.js";
 
 // ─── Resources ─────────────────────────────────────────────────────────────────
@@ -37,7 +36,7 @@ export function listResources(resources: ResourceEntry[]) {
 /** The resource a URI names, or an MCP error a client can show. */
 export function findResource(resources: ResourceEntry[], uri: string): ResourceEntry {
   const resource = resources.find((r) => r.uri === uri);
-  if (resource === undefined) throw new McpError(ErrorCode.InvalidParams, `Unknown resource: ${uri}`);
+  if (resource === undefined) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown resource: ${uri}`);
   return resource;
 }
 

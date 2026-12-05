@@ -1,4 +1,4 @@
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { Tool } from "@modelcontextprotocol/server";
 
 // =============================================================================
 // Guide authoring: tools that write a project's guides through the Octri API.

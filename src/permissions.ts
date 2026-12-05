@@ -1,5 +1,4 @@
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
-
+import type { Tool } from "@modelcontextprotocol/server";
 import type { UserPermissions } from "./config.js";
 import { describePlan, type ChainGate, type ChainTool } from "./chains.js";
 import { DEFAULT_ENV_PREFIX } from "./env.js";
@@ -154,6 +153,7 @@ export function chainGate(
           `Values in {braces} come from an earlier response.\n\n${describePlan(steps)}`,
       );
     } catch (err) {
+      if (err instanceof ApprovalPending) throw err;
       return {
         ok: false,
         held: "blocked",
@@ -167,6 +167,19 @@ export function chainGate(
       text: `Not sent: the user declined ${chain.name}. Nothing was sent. Do not retry it unless they ask you to.`,
     };
   };
+}
+
+/**
+ * Thrown by `ask` on a 2026-07-28 request that has no answer yet. That
+ * revision has no server-to-client requests, so the call cannot wait for the
+ * person: it ends with an input_required result carrying this prompt, nothing
+ * sent, and the client retries it with the answer. The gates let it through.
+ */
+export class ApprovalPending extends Error {
+  constructor(readonly prompt: string) {
+    super("Waiting for the user's approval.");
+    this.name = "ApprovalPending";
+  }
 }
 
 /** True when the client advertised form elicitation, which is how approval is asked. */
@@ -229,6 +242,7 @@ export function sendGate(
         `Allow ${tool.name} to call your API?\n\n${describeRequest(request)}`,
       );
     } catch (err) {
+      if (err instanceof ApprovalPending) throw err;
       return {
         ok: false,
         held: "blocked",

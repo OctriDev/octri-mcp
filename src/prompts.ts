@@ -1,5 +1,4 @@
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-
+import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { splitTemplate } from "./chains.js";
 
 // ─── Prompts ───────────────────────────────────────────────────────────────────
@@ -42,7 +41,7 @@ function fill(text: string, args: Record<string, string>): string {
       if (typeof part === "string") return part;
       const { ref } = part;
       if (ref.root !== "args" || ref.path.length !== 1 || typeof ref.path[0] !== "string") {
-        throw new McpError(ErrorCode.InternalError, `The prompt has a reference it cannot fill: {{${part.raw}}}.`);
+        throw new ProtocolError(ProtocolErrorCode.InternalError, `The prompt has a reference it cannot fill: {{${part.raw}}}.`);
       }
       return Object.hasOwn(args, ref.path[0]) ? (args[ref.path[0]] ?? "") : "";
     })
@@ -52,13 +51,13 @@ function fill(text: string, args: Record<string, string>): string {
 /** The `prompts/get` result for one prompt, or an MCP error a client can show. */
 export function getPrompt(prompts: PromptTemplate[], name: string, args: Record<string, string> = {}) {
   const prompt = prompts.find((p) => p.name === name);
-  if (prompt === undefined) throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${name}`);
+  if (prompt === undefined) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown prompt: ${name}`);
   const missing = prompt.arguments
     .filter((argument) => argument.required === true && (args[argument.name] ?? "").trim() === "")
     .map((argument) => argument.name);
   if (missing.length > 0) {
-    throw new McpError(
-      ErrorCode.InvalidParams,
+    throw new ProtocolError(
+      ProtocolErrorCode.InvalidParams,
       `${name} needs ${missing.length === 1 ? "the argument" : "the arguments"} ${missing.join(", ")}.`,
     );
   }

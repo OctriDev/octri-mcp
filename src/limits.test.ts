@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
-
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import {
   auditArguments,
   createServer,
+  IdleWriteCounter,
   limitResult,
   MemoryCallLimiter,
   noUserLimits,
@@ -180,7 +177,7 @@ async function connect(
   });
   const client = new Client({ name: "limits-test", version: "1.0.0" }, { capabilities: { elicitation: {} } });
   const prompts: string[] = [];
-  client.setRequestHandler(ElicitRequestSchema, async (request) => {
+  client.setRequestHandler('elicitation/create', async (request) => {
     prompts.push(String((request.params as { message?: string }).message ?? ""));
     await onPrompt?.();
     return { action: answer, content: {} };
@@ -206,7 +203,35 @@ describe("SessionLimits and MemoryCallLimiter", () => {
     assert.deepEqual(await limits.take("p", createPet, caps), hit);
     // Reads are not writes.
     assert.equal(await limits.take("p", listPets, caps), undefined);
-    assert.equal(limits.writesUsed, 2);
+    assert.equal(await limits.writesUsed(), 2);
+  });
+
+  it("shares one write count across servers given the same counter, as 2026-07-28 requests are", async () => {
+    // Each request of a sessionless client gets a server of its own; the cap
+    // holds because they count on one counter, which starts over once idle.
+    let now = 1_000;
+    const counter = new IdleWriteCounter(60_000, () => now);
+    const caps = { writesPerSession: 2 };
+    const first = new SessionLimits(new MemoryCallLimiter(), () => now, counter);
+    const second = new SessionLimits(new MemoryCallLimiter(), () => now, counter);
+    assert.equal(await first.take("p", createPet, caps), undefined);
+    assert.equal(await second.take("p", createPet, caps), undefined);
+    assert.deepEqual(await first.check("p", [createPet], caps, "createPet"), {
+      limit: "writes_per_session",
+      tool: "createPet",
+      max: 2,
+      count: 2,
+    });
+    now += 60_001;
+    assert.equal(await second.writesUsed(), 0);
+    assert.equal(await second.take("p", createPet, caps), undefined);
+  });
+
+  it("counts no write when no cap is set", async () => {
+    const counter = new IdleWriteCounter(60_000);
+    const limits = new SessionLimits(new MemoryCallLimiter(), Date.now, counter);
+    assert.equal(await limits.take("p", createPet, { callsPerMinute: 10 }), undefined);
+    assert.equal(await counter.used(), 0);
   });
 
   it("counts calls per minute per tool, and the window resets on the minute", async () => {
@@ -238,7 +263,7 @@ describe("SessionLimits and MemoryCallLimiter", () => {
     };
     assert.equal(await limits.take("p", searchPets, caps), undefined);
     assert.equal(await limits.take("p", searchPets, caps), undefined);
-    assert.equal(limits.writesUsed, 0);
+    assert.equal(await limits.writesUsed(), 0);
     assert.equal(await limits.take("p", getPet, caps), undefined);
     assert.equal((await limits.take("p", getPet, caps))?.max, 1);
   });
