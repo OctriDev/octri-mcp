@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.0.0
 
-Breaking, so the next release is 2.0.0.
+Breaking: the package now builds on MCP SDK v2.
 
 - Built on MCP SDK v2 (`@modelcontextprotocol/server`, `/node` and
   `/server-legacy` in place of `@modelcontextprotocol/sdk`). `createServer`
@@ -18,6 +18,8 @@ Breaking, so the next release is 2.0.0.
   the HTTP host (`writeCounter` in `createServer`, `IdleWriteCounter`). The
   Worker keeps a capped project's clients on 2025 sessions.
 - Practice mode keeps no records between a 2026-07-28 client's requests.
+- The MCP Bundle and the Worker report the package version in the handshake.
+  The 1.x bundles reported 0.0.0.
 
 - Search mode adds `call_read_tool` next to `call_tool` when a server has both
   reads and writes. It is marked read-only and not destructive, so a client can

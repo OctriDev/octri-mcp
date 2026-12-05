@@ -7,12 +7,16 @@ import { parseToolMode, type ToolMode } from "./tool-search.js";
 
 export const DEFAULT_API_URL = "https://api.octri.dev/api/v1";
 
+/** Set by scripts/bundle.mjs, where no package.json sits above the bundle. */
+declare const __OCTRI_MCP_VERSION__: string | undefined;
+
 /**
  * Reported to the client in the MCP handshake. Read from the manifest rather
  * than pinned in source, where it sat at 1.0.0 for every published release and
  * made the version a client sees meaningless for support or telemetry.
  */
 export const SERVER_VERSION = ((): string => {
+  if (typeof __OCTRI_MCP_VERSION__ === "string") return __OCTRI_MCP_VERSION__;
   try {
     const pkg = createRequire(import.meta.url)("../package.json") as { version?: unknown };
     return typeof pkg.version === "string" ? pkg.version : "0.0.0";

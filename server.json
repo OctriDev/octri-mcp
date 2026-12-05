@@ -20,12 +20,12 @@
       "sizes": ["192x192"]
     }
   ],
-  "version": "1.5.0",
+  "version": "2.0.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@octri/mcp",
-      "version": "1.5.0",
+      "version": "2.0.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -81,9 +81,9 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/octridev/octri-mcp/releases/download/v1.5.0/octri-mcp-1.5.0.mcpb",
-      "version": "1.5.0",
-      "fileSha256": "23fd4462268e7c568d26d3843b91b4b2c9434e6d7b46fe941f50c0faaa3680b0",
+      "identifier": "https://github.com/octridev/octri-mcp/releases/download/v2.0.0/octri-mcp-2.0.0.mcpb",
+      "version": "2.0.0",
+      "fileSha256": "7b82d2003ffa5e46377f4e7adb026a840cfdc6ff2eb16889a9ec4220c6eabe87",
       "transport": {
         "type": "stdio"
       }

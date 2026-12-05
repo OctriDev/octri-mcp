@@ -14,13 +14,19 @@
 // Runs after `tsc`, from dist/. bundle/ is not in package.json `files`, so the
 // npm package does not grow.
 
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+
+// config.ts reads the version from ../package.json, which a bundle does not
+// have beside it (an MCP Bundle unzips to server/index.js alone), so every
+// bundle carries it inline. Without this the 1.x bundles reported 0.0.0.
+const { version } = JSON.parse(readFileSync(`${root}package.json`, "utf8"));
+const define = { __OCTRI_MCP_VERSION__: JSON.stringify(version) };
 
 /** Bundled CommonJS dependencies still call `require` for Node built-ins. */
 const banner = {
@@ -38,6 +44,7 @@ await build({
   minify: true,
   legalComments: "linked",
   banner,
+  define,
   // The keychain store is a native module, which a single file cannot carry.
   // Its import is optional and caught (src/keychain.ts); a bundle's client
   // passes the credential in its own settings instead.
@@ -50,8 +57,8 @@ await build({
 // rather than at `wrangler deploy`. `Buffer` and `process` are globals there
 // under the `nodejs_compat` flag the project's wrangler.jsonc sets.
 //
-// config.ts reads the package version through `node:module`; a Worker always
-// passes its own branding, so that read gets a stub and falls back to 0.0.0.
+// config.ts imports `node:module` for the package version, which `define`
+// already supplies, so the Worker gets a stub in its place.
 const stubNodeModule = {
   name: "stub-node-module",
   setup(pluginBuild) {
@@ -74,6 +81,7 @@ await build({
   conditions: ["workerd", "worker", "browser"],
   minify: true,
   legalComments: "linked",
+  define,
   plugins: [stubNodeModule],
   logLevel: "warning",
 });
