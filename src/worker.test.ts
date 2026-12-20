@@ -447,7 +447,8 @@ describe("Cloudflare Worker host: code mode", () => {
       const result = await client.callTool({ name: "run_code", arguments: { language, code } });
       const text = (result.content as { type: string; text: string }[])[0]?.text ?? "";
       assert.notEqual(result.isError, true, text);
-      assert.match(text, /Result:\n2/);
+      // Fenced since T13: what a script returns is built from the API's answers.
+      assert.match(text, /Result:\n<untrusted source="script-output" boundary="[0-9a-f]{16}">\n2/);
       assert.equal(prompts, 2);
       assert.deepEqual(hits, ["GET /listPets", "DELETE /deletePet", "DELETE /deletePet"]);
       await client.close();

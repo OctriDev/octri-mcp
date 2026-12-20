@@ -163,7 +163,8 @@ describe("outage-aware tools", () => {
     const { tools } = await client.listTools();
     const pets = tools.find((t) => t.name === "listPets");
     assert.equal(pets?.description, "listPets description.");
-    assert.equal(pets?._meta, undefined);
+    // No health note. (The tool's result view, views.ts, is in _meta too.)
+    assert.equal(pets?._meta?.[STATUS_META_KEY], undefined);
 
     // A 5xx with no monitor behind it is a one-off: raw, never "known outage".
     failing.set("/v1/pets", 502);

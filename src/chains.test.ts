@@ -408,9 +408,11 @@ describe("chained tools on a server", () => {
 
   it("lists resources and reads their contents from the Octri project", async () => {
     const client = await connect({});
-    assert.deepEqual((await client.listResources()).resources.map((r) => [r.uri, r.mimeType]), [
+    // The owner's resources, then the result view page (views.ts), which needs no Octri project.
+    assert.deepEqual((await client.listResources()).resources.map((r) => [r.uri.replace(/\/[0-9a-f]{8}$/, ""), r.mimeType]), [
       ["docs://openapi.json", "application/json"],
       ["docs://guides/gone", "text/markdown"],
+      ["ui://octri/view/_call", "text/html;profile=mcp-app"],
     ]);
     const read = await client.readResource({ uri: "docs://openapi.json" });
     assert.deepEqual(read.contents, [{ uri: "docs://openapi.json", mimeType: "application/json", text: '{"openapi":"3.1.0"}' }]);
@@ -425,7 +427,8 @@ describe("chained tools on a server", () => {
     const client = new Client({ name: "t", version: "1" });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
-    assert.deepEqual((await client.listResources()).resources, []);
+    // None of the owner's: only the result view page (views.ts), which is built here and reads nothing.
+    assert.deepEqual((await client.listResources()).resources.filter((r) => !r.uri.startsWith("ui://")), []);
     await client.close();
   });
 });

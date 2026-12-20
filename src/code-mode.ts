@@ -11,6 +11,7 @@ import {
 import type { SandboxLimits, SandboxOutcome } from "./code-sandbox.js";
 import type { OperationResult, OperationTool } from "./operations.js";
 import { buildToolIndex, searchTools, toolGroups } from "./tool-search.js";
+import { fenceUntrusted } from "./untrusted.js";
 
 // ─── Code mode ─────────────────────────────────────────────────────────────────
 //
@@ -173,7 +174,10 @@ export function describeSdkText(
     chosen = [];
     for (const raw of input.names.slice(0, DESCRIBE_SDK_MAX)) {
       const name = raw.trim().replace(/^client\./, "");
-      const found = byPath.get(name) ?? methods.find((m) => m.tool.name === name);
+      const found =
+        byPath.get(name) ??
+        methods.find((m) => m.tool.name === name) ??
+        methods.find((m) => m.tool.aliases?.includes(name) === true);
       if (found === undefined) missing.push(raw);
       else if (!chosen.includes(found)) chosen.push(found);
     }
@@ -247,8 +251,17 @@ const ERROR_KINDS = {
   limit: "CallLimitReached",
 } as const;
 
+/**
+ * What a function tool's code reads beside `client`: the call's arguments and
+ * the owner's configuration. Absent for an agent's `run_code` script.
+ */
+export interface ProgramInputs {
+  args: Record<string, unknown>;
+  config: Record<string, string>;
+}
+
 /** The TypeScript program: the SDK client, then the script (types already stripped) inside an async function. */
-export function typeScriptProgram(methods: readonly SdkMethod[], script: string): Program {
+export function typeScriptProgram(methods: readonly SdkMethod[], script: string, inputs?: ProgramInputs): Program {
   const errorClasses = Object.values(ERROR_KINDS)
     .map((name) => `class ${name} extends ApiError { constructor(e) { super(e); this.name = "${name}"; } }`)
     .join("\n");
@@ -280,6 +293,13 @@ export function typeScriptProgram(methods: readonly SdkMethod[], script: string)
     `  } });`,
     `}`,
     `const client = __ns("");`,
+    // Read as JSON text, never as code: an argument cannot become a statement.
+    ...(inputs !== undefined
+      ? [
+          `const args = Object.freeze(JSON.parse(${JSON.stringify(JSON.stringify(inputs.args))}));`,
+          `const config = Object.freeze(JSON.parse(${JSON.stringify(JSON.stringify(inputs.config))}));`,
+        ]
+      : []),
     `(async () => {`,
   ];
   const body = script.split("\n");
@@ -294,7 +314,7 @@ export function typeScriptProgram(methods: readonly SdkMethod[], script: string)
 }
 
 /** The Python program: the SDK client, then the script as the body of a function. */
-export function pythonProgram(methods: readonly SdkMethod[], script: string): Program {
+export function pythonProgram(methods: readonly SdkMethod[], script: string, inputs?: ProgramInputs): Program {
   const preamble = [
     "import json as _json",
     "import _octri",
@@ -340,6 +360,12 @@ export function pythonProgram(methods: readonly SdkMethod[], script: string): Pr
     "            return _Namespace(path)",
     "        raise AttributeError('client.' + path + ' does not exist. Find methods with describe_sdk.')",
     "client = _Namespace('')",
+    ...(inputs !== undefined
+      ? [
+          `args = _json.loads(${JSON.stringify(JSON.stringify(inputs.args))})`,
+          `config = _json.loads(${JSON.stringify(JSON.stringify(inputs.config))})`,
+        ]
+      : []),
     "def __octri_main():",
   ];
   const lines = script.replace(/\s+$/, "").split("\n");
@@ -429,14 +455,23 @@ export function runResultText(
 ): string {
   const label = LANGUAGE_LABEL[language];
   const sections: string[] = [];
+  // What the script returned, threw or printed is built from the API's
+  // answers, so it is fenced as untrusted, each part cut to its share of the
+  // limit first: a cut at the end must never drop a block's closing line.
+  const fenced = (text: string, share: number) => {
+    const max = Math.max(200, Math.floor(limit * share));
+    return fenceUntrusted("script-output", text.length > max ? `${text.slice(0, max)}\n[cut at ${max} characters]` : text);
+  };
   if (outcome.status === "ok") {
     sections.push(`${label} script finished. ${calls.length} API ${calls.length === 1 ? "call" : "calls"}.`);
-    sections.push(`Result:\n${prettyResult(outcome.result ?? "null")}`);
+    sections.push(`Result:\n${fenced(prettyResult(outcome.result ?? "null"), 0.45)}`);
   } else {
     sections.push(`${label} script failed. ${calls.length} API ${calls.length === 1 ? "call was" : "calls were"} made before it stopped.`);
-    sections.push(`Error:\n${outcome.error ?? "Unknown error."}`);
+    sections.push(`Error:\n${fenced(outcome.error ?? "Unknown error.", 0.45)}`);
   }
-  if (outcome.logs !== "") sections.push(`Printed:\n${outcome.logs.trimEnd()}${outcome.logsTruncated ? "\n[printing past this point was dropped]" : ""}`);
+  if (outcome.logs !== "") {
+    sections.push(`Printed:\n${fenced(outcome.logs.trimEnd(), 0.3)}${outcome.logsTruncated ? "\n[printing past this point was dropped]" : ""}`);
+  }
   if (calls.length > 0) {
     const shown = calls.slice(0, 60).map((c) => `${c.method} ${c.tool}: ${c.outcome}`);
     if (calls.length > 60) shown.push(`...and ${calls.length - 60} more`);

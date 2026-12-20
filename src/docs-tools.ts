@@ -28,7 +28,7 @@ const DOCS_TOOLS: Tool[] = [
   {
     name: "search_docs",
     description:
-      "Search this API's documentation for an endpoint or concept. Returns the best matches with their slugs, to read with get_endpoint or get_guide. It reads the docs and never calls the API.",
+      "Search this API's documentation for an endpoint or concept; ask in your own words. Returns the best matches first, each with its slug (to read with get_endpoint or get_guide), a score relative to the best match, a link and the text around the match. It reads the docs and never calls the API.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -297,6 +297,12 @@ interface SearchResult {
   type?: string;
   /** A guide's section. `get_guide` can't find a guide in a section without it. */
   groupSlug?: string | null;
+  /** The page's text around the words that matched. */
+  excerpt?: string;
+  /** Relative to the best hit: 1 for it, down towards 0. */
+  score?: number;
+  /** The page on the docs site. */
+  url?: string;
 }
 
 /**
@@ -321,9 +327,29 @@ export function formatSearchResults(results: readonly SearchResult[]): string {
         r.method !== undefined && r.path !== undefined
           ? ` \`${r.method} ${r.path}\``
           : r.type === "guide" ? " (guide)" : "";
-      return `${i + 1}. **${r.title}**${badge}\n   ${readBy(r).replace(/^slug/, "Slug")}`;
+      const score = typeof r.score === "number" ? ` · score ${r.score.toFixed(2)}` : "";
+      const lines = [`${i + 1}. **${r.title}**${badge}${score}`, `   ${readBy(r).replace(/^slug/, "Slug")}`];
+      if (typeof r.url === "string" && r.url !== "") lines.push(`   ${r.url}`);
+      if (typeof r.excerpt === "string" && r.excerpt !== "") lines.push(`   > ${r.excerpt.replace(/\s+/g, " ")}`);
+      return lines.join("\n");
     })
     .join("\n\n");
+}
+
+/**
+ * The longest question `search_docs` sends. Ranking reads a question's words,
+ * and no question needs more; a longer one went into the URL whole and the API
+ * refused it (431) with an error that blamed the agent's arguments.
+ */
+export const SEARCH_QUERY_MAX_CHARS = 1_000;
+
+/**
+ * `value` with every lone UTF-16 surrogate replaced by U+FFFD. An agent can
+ * send one inside a JSON string (`"\ud800"`), and `encodeURIComponent`
+ * throws "URI malformed" on it rather than building the docs read's URL.
+ */
+export function wellFormedText(value: string): string {
+  return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
 
 export async function searchDocs(
@@ -335,7 +361,7 @@ export async function searchDocs(
 ): Promise<string> {
   const all = await readIn(apiUrl, projectId, locale, () =>
     apiFetch<SearchResult[]>(
-      `${apiUrl}/public/docs/${encodeURIComponent(projectId)}/search?q=${encodeURIComponent(query)}${localeParam(locale, "&")}`,
+      `${apiUrl}/public/docs/${encodeURIComponent(projectId)}/search?q=${encodeURIComponent(wellFormedText(query).slice(0, SEARCH_QUERY_MAX_CHARS).trim())}${localeParam(locale, "&")}`,
     ),
   );
   return formatSearchResults(all.slice(0, limit));
@@ -617,6 +643,49 @@ interface ChangelogEntry {
   summary?: ChangelogSummary | null;
   /** The entry's spec diff as JSON. Only the detail route sends it, on every plan. */
   diffRaw?: string;
+  /** Studio deprecations (`ChangelogDeprecation` in @octri/shared). Detail route, every plan. */
+  deprecations?: {
+    kind: "deprecated" | "updated" | "undeprecated" | "noteRemoved";
+    slug: string;
+    method?: string;
+    path?: string;
+    note?: string;
+  }[];
+  /** Broken SDK methods (`ChangelogSdkImpact` in @octri/shared). Detail route, every plan. */
+  sdkImpact?: {
+    packageVersion?: string;
+    methods: { kind: "removed" | "breaking"; method: string; path: string; name?: string }[];
+  } | null;
+}
+
+/** The release notes a free entry has no markdown for. A paid entry's markdown already says them. */
+function releaseNoteLines(entry: ChangelogEntry): string[] {
+  const lines: string[] = [];
+  const methods = entry.sdkImpact?.methods ?? [];
+  if (methods.length > 0) {
+    const shipped = entry.sdkImpact?.packageVersion;
+    lines.push("", "### SDK impact", ...(shipped !== undefined ? ["", `Shipped in SDK v${shipped}.`] : []), "");
+    for (const m of methods) {
+      const label = m.name !== undefined ? `\`${m.name}()\`` : `\`${m.method} ${m.path}\``;
+      lines.push(m.kind === "removed" ? `- ${label} is gone: the endpoint was removed.` : `- ${label} has a breaking change.`);
+    }
+  }
+  const deprecations = entry.deprecations ?? [];
+  if (deprecations.length > 0) {
+    lines.push("", "### Deprecations", "");
+    for (const d of deprecations) {
+      const label = `\`${d.method !== undefined && d.path !== undefined ? `${d.method} ${d.path}` : d.slug}\``;
+      const note = d.note !== undefined ? ` ${d.note}` : "";
+      const text = {
+        deprecated: `is now deprecated.${note}`,
+        updated: `deprecation notice updated.${note}`,
+        noteRemoved: "deprecation notice removed.",
+        undeprecated: "is no longer deprecated.",
+      }[d.kind];
+      lines.push(`- ${label} ${text}`);
+    }
+  }
+  return lines;
 }
 
 /** The parts of a serialized spec diff (`SpecDiff` in @octri/shared) this tool reads. */
@@ -709,6 +778,9 @@ export function formatChangelog(
         lines.push(
           `- Potentially breaking: ${entry.summary.totalPotentiallyBreaking}`,
         );
+      }
+      if (entry.markdown === null || entry.markdown === undefined) {
+        lines.push(...releaseNoteLines(entry));
       }
 
       return lines.join("\n");
@@ -931,6 +1003,74 @@ export function formatSdkMethodIndex(data: SdkMethodsResponse): string {
   return `${rows.join("\n")}\n\nPass \`slug\` to get the code for one endpoint in every SDK language.${more}`;
 }
 
+// ─── Arguments ─────────────────────────────────────────────────────────────────
+
+/**
+ * One valid call of each documentation tool, quoted back when a call's
+ * arguments don't fit the tool's schema: a model shown a working call copies
+ * its shape, where one told only "invalid" guesses again.
+ */
+export const DOCS_TOOL_EXAMPLES: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+  search_docs: { query: "create a webhook" },
+  get_endpoint: { slug: "create-webhook" },
+  list_endpoints: { section: "Webhooks" },
+  get_changelog: { breakingOnly: true },
+  list_sdks: {},
+  get_guide: { slug: "quickstart" },
+  get_sdk_methods: { slug: "create-webhook", language: "python" },
+};
+
+/** "a string", "a number", "an array": the JSON type of a value, for the reply. */
+function jsonTypeOf(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "an array";
+  const type = typeof value;
+  return type === "object" ? "an object" : `a ${type}`;
+}
+
+/** The same phrase for a JSON Schema `type`; the docs tools only take scalars. */
+function schemaTypeLabel(type: string): string {
+  return type === "integer" ? "a number" : type === "array" || type === "object" ? `an ${type}` : `a ${type}`;
+}
+
+/** Where an agent finds a valid value for an argument it got wrong. */
+function argumentSource(name: string): string {
+  if (name === "slug") return " search_docs and list_endpoints give each page's slug.";
+  if (name === "groupSlug") return " list_endpoints gives each guide's groupSlug.";
+  if (name === "locale") return " list_endpoints names the languages these docs are published in.";
+  return "";
+}
+
+/**
+ * Why `a` doesn't fit `tool`'s input schema, or undefined when it does. A
+ * required string must also hold more than whitespace: an empty slug or query
+ * can only fail at the API, after a round trip, with an answer that names
+ * neither the argument nor the fix. An optional argument may be null, which
+ * clients send for "not given".
+ */
+export function docsArgumentProblem(tool: Tool, a: Record<string, unknown>): string | undefined {
+  const properties = tool.inputSchema.properties ?? {};
+  const required = new Set(tool.inputSchema.required ?? []);
+  const example = `A valid call: ${tool.name} ${JSON.stringify(DOCS_TOOL_EXAMPLES[tool.name] ?? {})}`;
+  for (const [name, schema] of Object.entries(properties)) {
+    const type = typeof schema === "object" && schema !== null && "type" in schema && typeof schema.type === "string" ? schema.type : "string";
+    const expected = schemaTypeLabel(type);
+    const value = a[name];
+    const source = argumentSource(name);
+    if (value === undefined || value === null) {
+      if (required.has(name)) return `\`${name}\` is missing: ${tool.name} needs it, as ${expected}.${source} ${example}`;
+      continue;
+    }
+    if (jsonTypeOf(value) !== expected) {
+      return `\`${name}\` must be ${expected}, not ${jsonTypeOf(value)}.${source} ${example}`;
+    }
+    if (required.has(name) && typeof value === "string" && value.trim() === "") {
+      return `\`${name}\` is empty: ${tool.name} needs a non-empty value.${source} ${example}`;
+    }
+  }
+  return undefined;
+}
+
 // ─── Dispatch ──────────────────────────────────────────────────────────────────
 
 /** True for one of the seven documentation tools every server carries. */
@@ -948,6 +1088,13 @@ export async function runDocsTool(
   apiUrl: string,
   projectId: string,
 ): Promise<string> {
+  // Checked before any request: a call the API can only refuse costs a round
+  // trip and comes back without the argument at fault or a call that works.
+  const tool = TOOLS.find((t) => t.name === name);
+  // Every string goes into a URL: a lone surrogate would make building it throw.
+  a = Object.fromEntries(Object.entries(a).map(([key, value]) => [key, typeof value === "string" ? wellFormedText(value) : value]));
+  const problem = tool !== undefined ? docsArgumentProblem(tool, a) : undefined;
+  if (problem !== undefined) throw new Error(problem);
   // An empty tag is the source language, the same as leaving it out.
   const locale = typeof a["locale"] === "string" && a["locale"].trim() !== "" ? a["locale"].trim() : undefined;
   switch (name) {

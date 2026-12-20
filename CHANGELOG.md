@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.1.0
+
+- Long-running operations: a call the API accepts and finishes later runs as a
+  task for clients that support the tasks extension. Other clients get a
+  `check_operation` tool to poll with.
+- Result views: chat apps that support MCP Apps can show a table, a record card
+  or an approval card. The text and structured result are unchanged.
+- Tools list an output schema and return structured results. `describe_tool`
+  shows each operation's output schema.
+- Text from the API, docs and scripts reaches the agent inside labelled
+  `<untrusted>` blocks. A field is cut at 8,000 characters (50,000 for text that
+  is not JSON); the full answer stays in `structuredContent`.
+- Function tools: code the owner wrote, run in the code-mode sandbox. Arguments
+  are checked before the code runs.
+- A project's agent skill is listed as MCP resources.
+- A caller's scopes are checked on every path: direct calls, `call_tool`,
+  chained tools and code mode.
+- `X-Octri-Session` carries the session id to the API when the owner turns it on.
+- `search_docs` prints each hit's excerpt, score and URL, best first.
+- Fixed: an API key is sent in the header the spec names, not always `X-API-Key`.
+- Fixed: docs tools check their arguments before any request, and a failed
+  request says what to do next.
+- Fixed: the Python SDK could not end its HTTP session.
+
 ## 2.0.0
 
 Breaking: the package now builds on MCP SDK v2.

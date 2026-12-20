@@ -34,6 +34,8 @@ export interface PolicySubject {
   slug?: string | undefined;
   /** The SDK name, when the owner renamed the tool on the MCP page. */
   originalName?: string | undefined;
+  /** Names the tool had before tool names became snake_case; never another tool's current name. */
+  aliases?: string[] | undefined;
   policy?: ToolPolicy | undefined;
   http: { method: string };
 }
@@ -61,7 +63,7 @@ export function userAllowsTool(
   // A deny list written before the owner renamed the tool still holds: it
   // matches the new name, the old SDK name or the slug. Matching too much
   // here only ever hides a tool.
-  if ([tool.name, tool.originalName, tool.slug].some((key) => key !== undefined && permissions.deny.has(key))) {
+  if ([tool.name, tool.originalName, tool.slug, ...(tool.aliases ?? [])].some((key) => key !== undefined && permissions.deny.has(key))) {
     return false;
   }
   return !(permissions.readOnly && !isReadMethod(tool.http.method));
@@ -73,13 +75,17 @@ export function needsApproval(
   permissions: UserPermissions,
 ): boolean {
   if (toolPolicy(tool) !== "confirm") return false;
-  // Pre-approval matches the current name or the slug, never the old name: an
-  // allow list that stops matching after a rename asks again, which is safe;
-  // one that matched a name now worn by another tool would not be.
+  // Pre-approval matches the current name, the slug or an alias, never the
+  // owner's earlier rename: an allow list that stops matching after a rename
+  // asks again, which is safe; one that matched a name now worn by another
+  // tool would not be. An alias (the name before snake_case) is the one old
+  // name the API guarantees no other tool wears, so an approval given under it
+  // still holds.
   return !(
     permissions.allow.has("*") ||
     permissions.allow.has(tool.name) ||
-    (tool.slug !== undefined && permissions.allow.has(tool.slug))
+    (tool.slug !== undefined && permissions.allow.has(tool.slug)) ||
+    (tool.aliases ?? []).some((alias) => permissions.allow.has(alias))
   );
 }
 

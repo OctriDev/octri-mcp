@@ -112,6 +112,10 @@ export const DESCRIBE_OUTPUT_SCHEMA: OutputSchema = {
           group: { type: "string" },
           description: { type: "string" },
           inputSchema: { type: "object", description: "The arguments object call_tool passes on." },
+          outputSchema: {
+            type: "object",
+            description: "What a successful call returns as structured content: its status and its body.",
+          },
         },
         required: [...OPERATION_LINE_REQUIRED, "description", "inputSchema"],
       },
@@ -450,7 +454,12 @@ export function buildToolIndex(tools: readonly OperationTool[], weights: SearchW
     tools: indexed,
     frequency,
     averageLength,
-    byName: new Map(tools.map((t) => [t.name, t])),
+    // Current names, then the names tools had before snake_case: an old name
+    // still describes and runs its tool, and never shadows a current one.
+    byName: new Map([
+      ...tools.flatMap((t) => (t.aliases ?? []).map((alias) => [alias, t] as const)),
+      ...tools.map((t) => [t.name, t] as const),
+    ]),
     weights: fieldWeights(weights),
   };
 }

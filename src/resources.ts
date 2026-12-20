@@ -11,11 +11,15 @@ import { apiFetch } from "./api-client.js";
 // from (a package built without one, a project whose docs need a sign-in)
 // serves none.
 //
+// The project's skill rides in the same list (`skill://<name>/SKILL.md` and
+// its guides, slugs `_skill…`), read through the same route, so a server
+// needs nothing of its own to serve it.
+//
 // Mirrors `McpResourceManifest` in @octri/shared (this package does not depend on it).
 
 export interface ResourceEntry {
   slug: string;
-  /** `docs://openapi.json`, `docs://guides/<section>/<guide>`. */
+  /** `docs://openapi.json`, `docs://guides/<section>/<guide>`, `skill://<name>/SKILL.md`. */
   uri: string;
   name: string;
   description?: string;

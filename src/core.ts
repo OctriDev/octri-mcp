@@ -8,6 +8,8 @@
 export {
   createServer,
   findServedTool,
+  serverInstructions,
+  UNTRUSTED_INSTRUCTIONS,
   type ServedTool,
   type CreateServerOptions,
   type OctriProject,
@@ -96,6 +98,7 @@ export {
 export { getPrompt, listPrompts, type PromptTemplate } from "./prompts.js";
 export { findResource, listResources, readResource, type ResourceEntry } from "./resources.js";
 export { processUsageReporter, UsageReporter, type CallEvent, type CallOutcome } from "./usage.js";
+export { credentialSecrets, REDACTED, redactSecrets } from "./redact.js";
 export {
   auditArguments,
   isWriteCall,
@@ -106,6 +109,8 @@ export {
   MemoryWriteCounter,
   perMinuteCap,
   processCallLimiter,
+  SESSION_HEADER,
+  sessionStampedFetch,
   SessionLimits,
   type AuditEvent,
   type CallLimiter,
@@ -157,6 +162,20 @@ export {
   type ErrorGuideInput,
 } from "./error-guide.js";
 export { narrowToGroup, servedGroup, UnknownGroupError, type ToolGroup } from "./groups.js";
+export {
+  grantAllowsDocs,
+  grantAllowsOperation,
+  groupScopes,
+  insufficientScopeText,
+  missingScopeFor,
+  missingScopeForMessage,
+  missingScopeForName,
+  SCOPE_DOCS_READ,
+  SCOPE_TOOLS_READ,
+  SCOPE_TOOLS_WRITE,
+  scopesSupported,
+  type ScopeGrant,
+} from "./scopes.js";
 export { formatChangelog, isDocsTool, runDocsTool } from "./docs-tools.js";
 export {
   buildToolIndex,
@@ -200,6 +219,34 @@ export {
   type PracticeShape,
 } from "./practice.js";
 export {
+  fitsSchema,
+  operationStructured,
+  FUNCTION_OUTPUT_SCHEMA,
+  RUN_CODE_OUTPUT_SCHEMA,
+  RUN_OPERATION_OUTPUT_SCHEMA,
+  TEXT_OUTPUT_SCHEMA,
+  WHAT_CHANGED_OUTPUT_SCHEMA,
+  type OutputSchema,
+} from "./output-schema.js";
+export {
+  capRendered,
+  fencedBlocks,
+  fenceUntrusted,
+  flagInjection,
+  INJECTION_MARKERS,
+  INJECTION_META_KEY,
+  injectionMarkers,
+  renderUntrusted,
+  resultInjectionMarkers,
+  structuredInjectionMarkers,
+  UNTRUSTED_FIELD_MAX,
+  UNTRUSTED_TEXT_MAX,
+  untrustedBoundary,
+  type FencedBlock,
+  type InjectionMarker,
+  type UntrustedSource,
+} from "./untrusted.js";
+export {
   generateFromSchema,
   mergeAllOf,
   PRACTICE_MAX_CHARS,
@@ -217,10 +264,25 @@ export {
   isCodeTool,
   pythonProgram,
   RUN_CODE,
+  runResultText,
+  safeReviver,
   typeScriptProgram,
   type CallEnvelope,
+  type CallRecord,
+  type ProgramInputs,
   type RunLimits,
 } from "./code-mode.js";
+export {
+  configNames,
+  envFunctionSecrets,
+  functionAnnotations,
+  functionKey,
+  readOnlyRefusal,
+  userAllowsFunction,
+  type FunctionSecrets,
+  type FunctionsManifest,
+  type FunctionTool,
+} from "./functions.js";
 export {
   CODE_LANGUAGES,
   isCodeLanguage,
@@ -243,3 +305,32 @@ export {
 } from "./code-sandbox.js";
 export { loadSandboxWasm, nodeCodeSandbox, type NodeSandboxOptions } from "./code-sandbox-node.js";
 export type { WasmModule } from "./code-wasm.js";
+export {
+  MAX_VIEW_COLUMNS,
+  toolViewSpec,
+  viewFields,
+  viewLabel,
+  viewTheme,
+  VIEW_EXTENSION_ID,
+  VIEW_META_KEY,
+  VIEW_MIME_TYPE,
+  type ToolViewOverride,
+  type ViewColumn,
+  type ViewSpec,
+  type ViewTheme,
+  type ViewsManifest,
+} from "./views.js";
+export { renderViewPage } from "./view-page.js";
+export {
+  CHECK_OPERATION,
+  OPERATION_META_KEY,
+  TASKS_EXTENSION,
+  TASK_TTL_MS,
+  memoryTaskStore,
+  processTaskStore,
+  recordLifetimeMs,
+  type TaskOwner,
+  type TaskRecord,
+  type TaskStatus,
+  type TaskStore,
+} from "./tasks.js";

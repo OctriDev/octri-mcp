@@ -11,6 +11,7 @@ import {
   noUserLimits,
   nodeCodeSandbox,
   RUN_CODE,
+  SESSION_HEADER,
   SessionLimits,
   type AuditEvent,
   type CallEvent,
@@ -89,6 +90,8 @@ const codeMode: CodeModeManifest = {
 const SECRET = "sk_live_limits_secret_12345";
 let pets: { id: string; name: string }[] = [];
 const received: string[] = [];
+/** The session header on each request the upstream saw, in order; undefined when absent. */
+const stamps: (string | undefined)[] = [];
 let upstream: HttpServer;
 let baseUrl = "";
 let sandbox: CodeSandbox;
@@ -104,6 +107,7 @@ before(async () => {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://x");
       received.push(`${req.method} ${url.pathname}`);
+      stamps.push(req.headers[SESSION_HEADER.toLowerCase()] as string | undefined);
       const send = (status: number, body: unknown) => {
         res.writeHead(status, { "Content-Type": "application/json" });
         res.end(JSON.stringify(body));
@@ -138,6 +142,7 @@ after(async () => {
 beforeEach(() => {
   pets = [{ id: "pet_0", name: "Rex" }];
   received.length = 0;
+  stamps.length = 0;
 });
 
 const manifest = (extra: Partial<ToolManifest> = {}): ToolManifest => ({
@@ -478,6 +483,30 @@ describe("createServer with safety limits", () => {
     const { call, audits } = await connect({ manifest: manifest({ limits: { audit: true } }), answer: "decline" });
     await call("createPet", { body: { name: "Rex" } });
     assert.deepEqual(audits.map((e) => `${e.approval}:${e.outcome}`), ["prompt:declined"]);
+  });
+
+  it("stamps every call, reads and chain steps included, with the session id the audit log shows", async () => {
+    const { call, audits } = await connect({ manifest: manifest({ limits: { audit: true, stampSession: true } }) });
+    await call("createPet", { body: { name: "Rex" } });
+    await call("listPets");
+    await call("adopt_pet", { name: "Tom" });
+    assert.deepEqual(received, ["POST /pets", "GET /pets", "POST /pets", "GET /pets/pet_3"]);
+    const session = audits[0]?.session;
+    assert.match(session ?? "", /^[a-f0-9]{24}$/);
+    assert.deepEqual(stamps, [session, session, session, session]);
+  });
+
+  it("gives each session its own stamp, and sends none unless the owner turned it on", async () => {
+    const stamped = manifest({ limits: { stampSession: true } });
+    await (await connect({ manifest: stamped })).call("listPets");
+    await (await connect({ manifest: stamped })).call("listPets");
+    await (await connect({ manifest: manifest({ limits: { audit: true } }) })).call("listPets");
+    await (await connect({ manifest: manifest() })).call("listPets");
+    assert.equal(stamps.length, 4);
+    assert.match(stamps[0] ?? "", /^[a-f0-9]{24}$/);
+    assert.match(stamps[1] ?? "", /^[a-f0-9]{24}$/);
+    assert.notEqual(stamps[0], stamps[1]);
+    assert.deepEqual(stamps.slice(2), [undefined, undefined]);
   });
 
   it("keeps no audit entries when the owner keeps no log", async () => {

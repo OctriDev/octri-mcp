@@ -10,6 +10,7 @@
 // session on every host (a hosted session, a Worker Durable Object, one stdio
 // process), so two sessions never see each other's records.
 
+import { TEXT_OUTPUT_SCHEMA } from "./output-schema.js";
 import type { Tool } from "@modelcontextprotocol/server";
 import type { ChainTool } from "./chains.js";
 import type { McpToolsResponse, OperationTool } from "./operations.js";
@@ -528,13 +529,18 @@ export function practiceControlTool(): Tool {
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["simulate_error", "reset"] },
+        action: {
+          type: "string",
+          enum: ["simulate_error", "reset"],
+          description: "simulate_error arms failures for a tool's next calls; reset clears the session's records and armed errors.",
+        },
         tool: { type: "string", description: "simulate_error: the tool whose next call fails." },
         status: { type: "integer", minimum: 400, maximum: 599, description: "simulate_error: the HTTP status. Default 500." },
         times: { type: "integer", minimum: 1, maximum: 20, description: "simulate_error: how many calls fail. Default 1." },
       },
       required: ["action"],
     },
+    outputSchema: TEXT_OUTPUT_SCHEMA,
     annotations: { title: PRACTICE_CONTROL, readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     _meta: { [PRACTICE_META_KEY]: true },
   };
@@ -542,7 +548,8 @@ export function practiceControlTool(): Tool {
 
 /** The slugs a served name sends to: an operation's own, or every step of a chain. */
 function slugsFor(manifest: Pick<McpToolsResponse, "tools" | "chains">, name: string): string[] | undefined {
-  const tool: OperationTool | undefined = manifest.tools.find((t) => t.name === name);
+  const tool: OperationTool | undefined =
+    manifest.tools.find((t) => t.name === name) ?? manifest.tools.find((t) => t.aliases?.includes(name) === true);
   if (tool !== undefined) return [tool.slug];
   const chain: ChainTool | undefined = manifest.chains?.find((c) => c.name === name);
   return chain !== undefined ? [chain.steps[0]?.tool.slug].filter((s): s is string => s !== undefined) : undefined;

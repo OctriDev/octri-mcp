@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 
+import { ApiError } from "./api-client.js";
+import { createServer } from "./core.js";
 import {
+  DOCS_TOOL_EXAMPLES,
+  docsArgumentProblem,
   formatChangelog,
   formatEndpoint,
   formatNav,
@@ -10,6 +16,7 @@ import {
   htmlToText,
   type NavResponse,
   runDocsTool,
+  SEARCH_QUERY_MAX_CHARS,
   TOOLS,
 } from "./docs-tools.js";
 
@@ -191,6 +198,34 @@ describe("formatChangelog", () => {
     assert.doesNotMatch(text, /\/events/);
   });
 
+  // A free entry has no markdown, so its deprecations and broken SDK methods
+  // come from the structured fields the detail route sends on every plan.
+  it("lists deprecations and SDK impact for an entry with no markdown", () => {
+    const text = formatChangelog([{
+      ...entry,
+      markdown: null,
+      diffRaw: "{}",
+      sdkImpact: { packageVersion: "2.4.0", methods: [{ kind: "removed", method: "DELETE", path: "/pets/{id}", name: "deletePet" }] },
+      deprecations: [
+        { kind: "deprecated", slug: "get-pets", method: "GET", path: "/pets", note: "Use /v2/pets." },
+        { kind: "noteRemoved", slug: "get-old" },
+      ],
+    }], false);
+    assert.match(text, /^Shipped in SDK v2\.4\.0\.$/m);
+    assert.match(text, /^- `deletePet\(\)` is gone: the endpoint was removed\.$/m);
+    assert.match(text, /^- `GET \/pets` is now deprecated\. Use \/v2\/pets\.$/m);
+    assert.match(text, /^- `get-old` deprecation notice removed\.$/m);
+  });
+
+  it("does not repeat release notes a paid entry's markdown already has", () => {
+    const text = formatChangelog([{
+      ...entry,
+      markdown: "### Deprecations\n\n- `GET /pets` is now deprecated.",
+      deprecations: [{ kind: "deprecated", slug: "get-pets", method: "GET", path: "/pets" }],
+    }], false);
+    assert.equal(text.match(/### Deprecations/g)?.length, 1);
+  });
+
   it("prefers the entry's markdown, and keeps the heading when the diff can't be read", () => {
     assert.match(formatChangelog([{ ...entry, markdown: "Written notes.", diffRaw: "{}" }], false), /Written notes\./);
     const bare = formatChangelog([{ ...entry, diffRaw: "not json" }], false);
@@ -206,6 +241,21 @@ describe("reading a guide found by search_docs or list_endpoints", () => {
     ]);
     assert.match(text, /^1\. \*\*Tool groups\*\* \(guide\)\n {3}Slug: `tool-groups`, groupSlug: `mcp`$/m);
     assert.match(text, /^2\. \*\*List users\*\* `GET \/users`\n {3}Slug: `get-users`$/m);
+  });
+
+  it("prints each hit's score, link and the text around the match (spec T9)", () => {
+    const text = formatSearchResults([
+      {
+        slug: "verify-domain", title: "Verify a domain", type: "endpoint", method: "POST", path: "/domains/{id}/verify",
+        score: 1, url: "https://docs.example.com/verify-domain", excerpt: "Starts verification\n of the domain.",
+      },
+      { slug: "domains", title: "Domains", type: "guide", groupSlug: "setup", score: 0.4321 },
+    ]);
+    assert.match(
+      text,
+      /^1\. \*\*Verify a domain\*\* `POST \/domains\/\{id\}\/verify` · score 1\.00\n {3}Slug: `verify-domain`\n {3}https:\/\/docs\.example\.com\/verify-domain\n {3}> Starts verification of the domain\.$/m,
+    );
+    assert.match(text, /^2\. \*\*Domains\*\* \(guide\) · score 0\.43\n {3}Slug: `domains`, groupSlug: `setup`$/m);
   });
 
   it("lists a guide's groupSlug beside its slug, and an endpoint as before", () => {
@@ -345,5 +395,219 @@ describe("reading the docs in another language", () => {
 
     answers = [[/\/changelog\/p1$/, list], [/\/changelog\/p1\/c1/, NOT_SERVED], [/\/meta$/, META]];
     await assert.rejects(runDocsTool("get_changelog", { locale: "de" }, API, "p1"), /not published in `de`/);
+  });
+});
+
+describe("a docs tool called with arguments that don't fit its schema", () => {
+  const API = "https://api.test";
+  // Reads of the docs only: the server also asks for its outage status.
+  let requested: string[] = [];
+  const realFetch = globalThis.fetch;
+  beforeEach(() => {
+    requested = [];
+    globalThis.fetch = async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (/\/public\/(docs|changelog|sdk)\//.test(url)) requested.push(url);
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  /** A server that serves the docs tools, called the way a client calls it. */
+  async function connect(): Promise<Client> {
+    const server = createServer({
+      source: { kind: "static", manifest: { baseUrl: "https://upstream.test", auth: "bearer", tools: [] }, octri: { apiUrl: API, projectId: "p1" } },
+      branding: { name: "docs-test", version: "1.0.0" },
+      env: { prefix: "OCTRI", vars: {} },
+    });
+    const client = new Client({ name: "docs-tools-test", version: "1" }, { capabilities: {} });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    return client;
+  }
+
+  const text = (result: Awaited<ReturnType<Client["callTool"]>>): string =>
+    (result.content as { text: string }[])[0]?.text ?? "";
+
+  /** A value of some JSON type other than the schema's `type`. */
+  const wrongTypeFor = (type: unknown): unknown => (type === "string" ? 42 : "42");
+
+  it("searches with a lone surrogate or an overlong question instead of failing to build the URL", async () => {
+    const client = await connect();
+    const odd = await client.callTool({ name: "search_docs", arguments: { query: "send \ud800 email" } });
+    assert.notEqual(odd.isError, true, text(odd));
+    assert.ok(requested.at(-1)?.includes(`q=${encodeURIComponent("send \uFFFD email")}`), requested.at(-1));
+    const slug = await client.callTool({ name: "get_endpoint", arguments: { slug: "a\udc00b" } });
+    assert.ok(!text(slug).includes("URI malformed"), text(slug));
+    const long = await client.callTool({ name: "search_docs", arguments: { query: "domain ".repeat(20_000) } });
+    assert.notEqual(long.isError, true, text(long));
+    const q = new URL(requested.at(-1) ?? "").searchParams.get("q") ?? "";
+    assert.ok(q.length > 0 && q.length <= SEARCH_QUERY_MAX_CHARS, `q has ${q.length} characters`);
+    await client.close();
+  });
+
+  it("has a valid example call for every docs tool, with every required argument", () => {
+    for (const tool of TOOLS) {
+      const example = DOCS_TOOL_EXAMPLES[tool.name];
+      assert.ok(example !== undefined, `${tool.name} has no example call`);
+      assert.equal(docsArgumentProblem(tool, { ...example }), undefined, `${tool.name}'s example does not fit its schema`);
+      for (const name of tool.inputSchema.required ?? []) assert.ok(name in example, `${tool.name}'s example leaves out ${name}`);
+    }
+  });
+
+  it("refuses every required argument missing, of the wrong type or empty, naming it with a valid call, and sends no request", async () => {
+    const client = await connect();
+    const docsTools = (await client.listTools()).tools.filter((t) => TOOLS.some((d) => d.name === t.name));
+    assert.equal(docsTools.length, TOOLS.length);
+
+    let cases = 0;
+    for (const tool of docsTools) {
+      const example = DOCS_TOOL_EXAMPLES[tool.name] ?? {};
+      const exampleText = `A valid call: ${tool.name} ${JSON.stringify(example)}`;
+      for (const name of tool.inputSchema.required ?? []) {
+        const schema = tool.inputSchema.properties?.[name] as { type?: unknown } | undefined;
+        const { [name]: _dropped, ...missing } = example;
+        const variants: [string, Record<string, unknown>][] = [
+          ["missing", missing],
+          ["wrong type", { ...example, [name]: wrongTypeFor(schema?.type) }],
+          ["empty", { ...example, [name]: schema?.type === "string" ? "" : null }],
+        ];
+        if (schema?.type === "string") variants.push(["blank", { ...example, [name]: "   " }]);
+        for (const [label, args] of variants) {
+          const result = await client.callTool({ name: tool.name, arguments: args });
+          const reply = text(result);
+          assert.equal(result.isError, true, `${tool.name} ${name} ${label}: not an error: ${reply}`);
+          assert.ok(reply.includes(`\`${name}\``), `${tool.name} ${name} ${label}: argument not named: ${reply}`);
+          assert.ok(reply.includes(exampleText), `${tool.name} ${name} ${label}: no valid call: ${reply}`);
+          cases++;
+        }
+      }
+    }
+    // search_docs.query, get_endpoint.slug and get_guide.slug today, four ways each.
+    assert.ok(cases >= 12, `only ${cases} cases ran`);
+    assert.deepEqual(requested, []);
+    await client.close();
+  });
+
+  it("refuses an optional argument of the wrong type, naming it with a valid call", async () => {
+    const client = await connect();
+    for (const tool of TOOLS) {
+      const example = DOCS_TOOL_EXAMPLES[tool.name] ?? {};
+      const required = new Set(tool.inputSchema.required ?? []);
+      for (const [name, schema] of Object.entries(tool.inputSchema.properties ?? {})) {
+        if (required.has(name)) continue;
+        const result = await client.callTool({ name: tool.name, arguments: { ...example, [name]: wrongTypeFor((schema as { type?: unknown }).type) } });
+        assert.equal(result.isError, true, `${tool.name} ${name}`);
+        assert.ok(text(result).includes(`\`${name}\``), text(result));
+        assert.ok(text(result).includes(`A valid call: ${tool.name} `), text(result));
+      }
+    }
+    assert.deepEqual(requested, []);
+    await client.close();
+  });
+
+  it("answers in words an agent can act on", async () => {
+    const client = await connect();
+    assert.equal(
+      text(await client.callTool({ name: "search_docs", arguments: {} })),
+      'Error: `query` is missing: search_docs needs it, as a string. A valid call: search_docs {"query":"create a webhook"}',
+    );
+    assert.equal(
+      text(await client.callTool({ name: "get_endpoint", arguments: { slug: 7 } })),
+      'Error: `slug` must be a string, not a number. search_docs and list_endpoints give each page\'s slug. A valid call: get_endpoint {"slug":"create-webhook"}',
+    );
+    assert.equal(
+      text(await client.callTool({ name: "get_guide", arguments: { slug: " " } })),
+      'Error: `slug` is empty: get_guide needs a non-empty value. search_docs and list_endpoints give each page\'s slug. A valid call: get_guide {"slug":"quickstart"}',
+    );
+    await client.close();
+  });
+
+  it("still sends a call that fits, and treats a null optional argument as not given", async () => {
+    const client = await connect();
+    const result = await client.callTool({ name: "search_docs", arguments: { query: "webhooks", limit: null, locale: null } });
+    assert.notEqual(result.isError, true, text(result));
+    assert.deepEqual(requested, [`${API}/public/docs/p1/search?q=webhooks`]);
+    await client.close();
+  });
+});
+
+describe("a failed docs read", () => {
+  const API = "https://api.test";
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+  const answerWith = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+  };
+  const failure = async (name: string, args: Record<string, unknown>): Promise<string> => {
+    try {
+      await runDocsTool(name, args, API, "p1");
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    assert.fail(`${name} did not fail`);
+  };
+
+  it("names a fix for every error code the docs routes send", async () => {
+    const cases: [number, string | undefined, RegExp][] = [
+      [401, "DOCS_LOCKED", /These docs are protected, and this server can't unlock them\. Retrying will fail/],
+      [409, "NO_CURRENT_SPEC", /no published API spec yet/],
+      [400, "VALIDATION_ERROR", /Leave `projectId` out .* a search `query` of at least 2 characters/],
+      [400, "BAD_REQUEST", /refused the arguments of this call/],
+      [404, "LOCALE_NOT_SERVED", /not published in that language\. Leave `locale` out/],
+      [404, "NOT_FOUND", /Check the slug and projectId: list_endpoints/],
+      [429, "rate_limited", /Rate limited by the Octri API\. Wait 60 seconds/],
+      [403, undefined, /refused to show this project's docs\. Leave `projectId` out/],
+      [418, undefined, /refused this call \(status 418\)\. Retrying it unchanged will fail again/],
+      [503, undefined, /failed while answering \(status 503\)\. The arguments are not the cause/],
+    ];
+    for (const [status, code, advice] of cases) {
+      const message = new ApiError(status, code).message;
+      assert.match(message, advice, `${status} ${code ?? ""}`);
+      assert.doesNotMatch(message, /returned HTTP/);
+    }
+  });
+
+  it("reads the code and Retry-After from the response", async () => {
+    answerWith(429, { statusCode: 429, code: "rate_limited", message: "Too many requests." }, { "Retry-After": "7" });
+    assert.equal(await failure("get_endpoint", { slug: "get-users" }), "Rate limited by the Octri API. Wait 7 seconds before the next call, then retry it unchanged.");
+    answerWith(400, { error: { code: "VALIDATION_ERROR", message: "Query param 'q' must be at least 2 characters." } });
+    assert.match(await failure("search_docs", { query: "x" }), /a search `query` of at least 2 characters/);
+    answerWith(502, "<html>Bad gateway</html>");
+    assert.match(await failure("list_sdks", {}), /failed while answering \(status 502\)/);
+  });
+
+  it("says the API could not be reached instead of passing on the network error", async () => {
+    globalThis.fetch = async () => {
+      throw new TypeError("fetch failed");
+    };
+    assert.match(await failure("list_endpoints", {}), /^Could not reach the Octri API\. The arguments are not the cause/);
+  });
+});
+
+describe("the built server", () => {
+  // Every file a user runs: the npm package's dist/ and the single-file
+  // bundles (MCP Bundle, customer packages, Cloudflare Worker). Tests aside.
+  const dist = new URL("./", import.meta.url);
+  const bundle = new URL("../bundle/", import.meta.url);
+  const shipped = (dir: URL): URL[] =>
+    readdirSync(dir)
+      .filter((f) => f.endsWith(".js") && !f.includes(".test."))
+      .map((f) => new URL(f, dir));
+
+  it("cannot answer with the generic \"returned HTTP\" text", () => {
+    assert.ok(existsSync(new URL("core.js", bundle)), "bundle/ is missing: run the build first");
+    const files = [...shipped(dist), ...shipped(bundle)];
+    assert.ok(files.some((f) => f.pathname.endsWith("/bundle/worker-core.js")));
+    for (const file of files) {
+      assert.ok(!readFileSync(file, "utf8").includes("returned HTTP"), `${file.pathname} can still produce "returned HTTP"`);
+    }
+    // The scan reads the minified code that replaced it, not some other file.
+    assert.ok(readFileSync(new URL("core.js", bundle), "utf8").includes("refused this call (status "));
   });
 });

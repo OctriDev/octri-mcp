@@ -1,6 +1,6 @@
 {
   "name": "@octri/mcp",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "mcpName": "dev.octri/mcp",
   "description": "MCP server for an Octri project: search its API docs and call its endpoints from Claude, Cursor, and other clients",
   "keywords": [
@@ -62,8 +62,12 @@
     "@anthropic-ai/mcpb": "2.1.2",
     "@cfworker/json-schema": "4.1.1",
     "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/ext-tasks": "0.2.3",
     "@types/node": "^20.0.0",
+    "axe-core": "4.14.1",
     "esbuild": "0.27.4",
+    "playwright-core": "1.64.1",
     "typescript": "^5.0.0"
   },
   "optionalDependencies": {

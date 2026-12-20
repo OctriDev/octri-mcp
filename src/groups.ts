@@ -24,6 +24,8 @@ export interface ToolGroup {
   chains?: string[];
   prompts?: string[];
   resources?: string[];
+  /** Slugs of the member function tools. Absent: none. */
+  functions?: string[];
 }
 
 /** A group the project does not have. The server then serves no tools at all. */
@@ -58,8 +60,16 @@ export function narrowToGroup(manifest: McpToolsResponse, slug: string): McpTool
     tools: manifest.tools.filter((t) => members.has(t.slug)),
     groups: [group],
     chains: keep(manifest.chains, group.chains),
+    ...(manifest.functions !== undefined
+      ? { functions: { ...manifest.functions, tools: keep(manifest.functions.tools, group.functions) } }
+      : {}),
     prompts: keep(manifest.prompts, group.prompts),
-    resources: keep(manifest.resources, group.resources),
+    // The project's skill (slugs `_skill…`, which no owner slug can take)
+    // covers the whole API, so every group's server lists it.
+    resources: [
+      ...keep(manifest.resources, group.resources),
+      ...(manifest.resources ?? []).filter((r) => r.slug.startsWith("_") && !(group.resources ?? []).includes(r.slug)),
+    ],
     // What changed for this group only: a tool that left it is gone to its agents.
     ...(manifest.changes !== undefined ? { changes: changesForGroup(manifest.changes, slug) } : {}),
   };

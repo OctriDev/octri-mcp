@@ -3,6 +3,7 @@ import { apiFetch } from "./api-client.js";
 import { DEFAULT_ENV_PREFIX, envName, processEnv, readEnv, type EnvSource } from "./env.js";
 import type { ChainTool } from "./chains.js";
 import type { CodeModeManifest } from "./code-sdk.js";
+import type { FunctionsManifest } from "./functions.js";
 import type { PracticeData } from "./practice.js";
 import type { ToolChanges } from "./changes.js";
 import type { ToolGroup } from "./groups.js";
@@ -13,7 +14,9 @@ import type { ResourceEntry } from "./resources.js";
 import type { ToolPolicy } from "./permissions.js";
 import { encodeQuerystring } from "./querystring.js";
 import { fillBaseUrlTemplate, serverVariableValues, type BaseUrlTemplate } from "./server-variables.js";
+import { renderUntrusted } from "./untrusted.js";
 import type { ToolMode } from "./tool-search.js";
+import type { ToolViewOverride, ViewsManifest } from "./views.js";
 
 // Published independently: mirror the shared RFC token validator here.
 const HTTP_METHOD_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
@@ -96,6 +99,14 @@ export interface OperationTool {
   destructive?: boolean;
   /** The SDK-derived name, present when the owner renamed the tool. */
   originalName?: string;
+  /**
+   * Names the tool had before tool names became snake_case. A call, a deny
+   * list or an allow list that uses one still reaches this tool. Absent from
+   * older APIs.
+   */
+  aliases?: string[];
+  /** What a successful call returns as structured content: `{ status, body }`. Absent from older APIs. */
+  outputSchema?: Tool["outputSchema"];
   /** The owner's tags for the tool. */
   tags?: string[];
   /** The folder the endpoint sits in, segments joined by " / ". Absent from older APIs. */
@@ -104,12 +115,25 @@ export interface OperationTool {
   errors?: { status: string; issue: string; scenario?: string; field?: string }[];
   /** What a failed call is told, per status or class, from this operation's docs. Absent: nothing. */
   errorHelp?: Record<string, string>;
+  /** The owner's choices for the tool's result view (MCP Studio). Absent: picked from the response schema. */
+  view?: ToolViewOverride;
+  /**
+   * Set when the docs mark the operation as long-running: why (a documented
+   * 202, a status-URL header, callbacks). The server lists `check_operation`
+   * for it; a 202 at call time runs as a task either way (see tasks.ts).
+   */
+  async?: { signals: string[] };
 }
 
 export interface McpToolsResponse {
   tools: OperationTool[];
   baseUrl: string;
   auth: string;
+  /**
+   * The header an `apiKey` API reads its key from, as its spec names it.
+   * Absent: `X-API-Key`. A caller's own `API_KEY_HEADER` still wins.
+   */
+  authHeader?: string;
   /** The owner's tool groups, membership resolved to endpoint slugs. Absent: none. */
   groups?: ToolGroup[];
   /**
@@ -119,6 +143,8 @@ export interface McpToolsResponse {
   chains?: ChainTool[];
   prompts?: PromptTemplate[];
   resources?: ResourceEntry[];
+  /** The owner's function tools, and the SDK call paths their code reaches. Absent: none. */
+  functions?: FunctionsManifest;
   /** The owner's published listing mode. Absent: automatic. */
   toolMode?: ToolMode;
   /** Visible tools above which automatic searches. Absent: `SEARCH_MODE_THRESHOLD`. */
@@ -153,6 +179,12 @@ export interface McpToolsResponse {
    * `baseUrl`.
    */
   baseUrlTemplate?: BaseUrlTemplate;
+  /**
+   * Result views for chat apps that support MCP Apps: the docs branding they
+   * are drawn with, or false when the owner turned them off. Absent: on, in
+   * Octri's own colours (an API from before views).
+   */
+  views?: ViewsManifest | false;
 }
 
 // Short-lived per-project cache so a ListTools→CallTool exchange only fetches
@@ -182,7 +214,8 @@ export async function fetchOperationTools(
 }
 
 /** Credentials for the target API come from the end-user's env, keyed by scheme. */
-function authHeaders(auth: string, env: EnvSource): Record<string, string> {
+function authHeaders(meta: Pick<McpToolsResponse, "auth" | "authHeader">, env: EnvSource): Record<string, string> {
+  const auth = meta.auth;
   const token = readEnv(env, "API_TOKEN") ?? "";
   const apiKey = readEnv(env, "API_KEY") ?? "";
   switch (auth) {
@@ -190,7 +223,9 @@ function authHeaders(auth: string, env: EnvSource): Record<string, string> {
     case "oauth2":
       return token !== "" ? { Authorization: `Bearer ${token}` } : {};
     case "apiKey": {
-      const header = readEnv(env, "API_KEY_HEADER") ?? "X-API-Key";
+      // The spec's own header before the generic one: a key sent in
+      // X-API-Key to an API that reads X-Token was refused upstream.
+      const header = readEnv(env, "API_KEY_HEADER") ?? meta.authHeader ?? "X-API-Key";
       return apiKey !== "" ? { [header]: apiKey } : {};
     }
     case "basic": {
@@ -286,7 +321,17 @@ export interface OperationResult {
   /** Set when an answer came back failed: what the error guide reads. */
   failure?: FailedAnswer;
   /** Set when an answer came back: its status and body, for a code mode script to read as data. */
-  response?: { status: number; body: string };
+  response?: {
+    status: number;
+    body: string;
+    /**
+     * Where the request went, and the headers that say where to check on
+     * accepted work (`Location`, `Operation-Location`, `Retry-After`; see
+     * tasks.ts). Absent when the answer carried none.
+     */
+    request?: { method: string; url: string };
+    statusHeaders?: Record<string, string>;
+  };
 }
 
 /** A failed answer as the error guide reads it: the body and the headers that matter. */
@@ -854,6 +899,21 @@ export interface SentResponse {
   text: string;
   /** The `Retry-After` header, when the API sent one. */
   retryAfter?: string;
+  /** The headers that say where to check on accepted work, lower-case names. Absent: none. */
+  statusHeaders?: Record<string, string>;
+}
+
+/** Response headers an answer of accepted work is read from (see tasks.ts). Lower-case. */
+export const STATUS_HEADERS = ["location", "operation-location", "azure-asyncoperation", "retry-after"] as const;
+
+/** The status headers of a response, or undefined when it has none. */
+function statusHeadersOf(headers: Headers): Record<string, string> | undefined {
+  const found: Record<string, string> = {};
+  for (const name of STATUS_HEADERS) {
+    const value = headers.get(name)?.trim();
+    if (value !== undefined && value !== "") found[name] = value;
+  }
+  return Object.keys(found).length > 0 ? found : undefined;
 }
 
 /**
@@ -967,7 +1027,7 @@ export function buildOperationRequest(
   if (requestBody.contentType !== undefined) headers.set("Content-Type", requestBody.contentType);
   // Headers normalise names case-insensitively, so an operation parameter cannot
   // smuggle a second Authorization/Content-Type around the credential policy.
-  for (const [name, value] of Object.entries(authHeaders(meta.auth, env))) headers.set(name, value);
+  for (const [name, value] of Object.entries(authHeaders(meta, env))) headers.set(name, value);
 
   const preview = previewBody(requestBody.body);
   return {
@@ -996,19 +1056,59 @@ export async function sendOperationRequest(
   });
   const text = await readCapped(res, MAX_RESPONSE_BYTES).catch(() => "");
   const retryAfter = res.headers.get("retry-after")?.trim();
+  const statusHeaders = statusHeadersOf(res.headers);
   return {
     ok: res.ok && !isSlackSemanticError(request.url, text),
     status: res.status,
     statusText: res.statusText,
     text,
     ...(retryAfter !== undefined && retryAfter !== "" ? { retryAfter } : {}),
+    ...(statusHeaders !== undefined ? { statusHeaders } : {}),
   };
 }
 
-/** The text an agent reads for one sent request: the call, its status, the body. */
+/**
+ * Checks on accepted work: a GET of its status URL with the same credentials
+ * an operation call sends, the same cap and the same time limit. Redirects are
+ * not followed here (see tasks.ts, which follows one to the result itself only
+ * on the same origin). The URL is checked by the caller: same origin as the call.
+ */
+export async function sendStatusRequest(
+  url: URL,
+  meta: Pick<McpToolsResponse, "auth" | "authHeader">,
+  env: EnvSource = processEnv(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<SentResponse> {
+  const headers = new Headers({ Accept: "application/json" });
+  for (const [name, value] of Object.entries(authHeaders(meta, env))) headers.set(name, value);
+  const res = await fetchImpl(url, {
+    method: "GET",
+    headers,
+    redirect: "manual",
+    signal: AbortSignal.timeout(OPERATION_TIMEOUT_MS),
+  });
+  const text = await readCapped(res, MAX_RESPONSE_BYTES).catch(() => "");
+  const retryAfter = res.headers.get("retry-after")?.trim();
+  const statusHeaders = statusHeadersOf(res.headers);
+  return {
+    ok: res.ok && !isSlackSemanticError(url, text),
+    status: res.status,
+    statusText: res.statusText,
+    text,
+    ...(retryAfter !== undefined && retryAfter !== "" ? { retryAfter } : {}),
+    ...(statusHeaders !== undefined ? { statusHeaders } : {}),
+  };
+}
+
+/**
+ * The text an agent reads for one sent request: the call and its status in the
+ * server's words, then the body as the API wrote it, capped per field and
+ * fenced as untrusted data (see untrusted.ts).
+ */
 export function formatResponse(request: Pick<BuiltRequest, "method" | "url">, response: SentResponse): string {
   const status = `${response.status}${response.statusText !== "" ? ` ${response.statusText}` : ""}`;
-  return `${request.method} ${request.url} → ${status}\n\n${response.text !== "" ? response.text : "(empty response body)"}`;
+  const body = response.text !== "" ? renderUntrusted(response.ok ? "api-response" : "api-error", response.text) : "(empty response body)";
+  return `${request.method} ${request.url} → ${status}\n\n${body}`;
 }
 
 /** Build + perform the real API call for one operation tool, return a text result. */
@@ -1043,7 +1143,12 @@ export async function executeOperation(
   return {
     ok: response.ok,
     text: formatResponse(built.request, response),
-    response: { status: response.status, body: response.text },
+    response: {
+      status: response.status,
+      body: response.text,
+      request: { method: built.request.method, url: built.request.url.toString() },
+      ...(response.statusHeaders !== undefined ? { statusHeaders: response.statusHeaders } : {}),
+    },
     ...(response.ok ? {} : { failedStatus: response.status, failure: failedAnswer(response) }),
   };
 }

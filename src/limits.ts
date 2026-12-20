@@ -1,5 +1,6 @@
 import { isReadMethod } from "./permissions.js";
 import { REDACTED, redactSecrets } from "./redact.js";
+import type { InjectionMarker } from "./untrusted.js";
 
 // ─── Spending and safety limits ────────────────────────────────────────────────
 
@@ -14,6 +15,23 @@ export interface ToolLimits {
   tools?: Record<string, { perMinute?: number; write?: boolean }>;
   /** Set when the owner keeps an audit log: every attempted write is reported. */
   audit?: true;
+  /** Set when every call carries the session id in SESSION_HEADER. */
+  stampSession?: true;
+}
+
+/** The header that carries the session id. Mirrors MCP_SESSION_HEADER in @octri/shared. */
+export const SESSION_HEADER = "X-Octri-Session";
+
+/**
+ * A fetch that adds the session id to every request it sends, so the API's own
+ * logs show which agent session made a call: the id the audit log shows.
+ */
+export function sessionStampedFetch(send: typeof fetch, session: string): typeof fetch {
+  return (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set(SESSION_HEADER, session);
+    return send(input, { ...init, headers });
+  };
 }
 
 /** The parts of a tool its limits are read from. */
@@ -356,6 +374,8 @@ export interface AuditEvent {
   durationMs?: number;
   client?: string;
   session?: string;
+  /** Injection markers found in the call's result: set on an entry that flags one. */
+  injection?: InjectionMarker[];
   arguments?: string;
   at: string;
 }

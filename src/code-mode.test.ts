@@ -335,7 +335,8 @@ describe("code mode: run_code", () => {
       assert.match(out, /script finished\. 3 API calls\./);
       assert.match(out, /"made": \[\s*"pet_2",\s*"pet_3"\s*\]/);
       assert.match(out, /"names": \[\s*"Rex",\s*"Biscuit",\s*"Mochi"\s*\]/);
-      assert.match(out, /Printed:\npets now 3/);
+      // Fenced since T13: what a script prints is built from the API's answers.
+      assert.match(out, /Printed:\n<untrusted source="script-output" boundary="[0-9a-f]{16}">\npets now 3/);
       assert.match(out, /Calls:\nPOST createPet: 201\nPOST createPet: 201\nGET listPets: 200/);
       assert.equal(prompts.length, 2, "one approval prompt per write");
       assert.match(prompts[0]!, /createPet/);
@@ -435,7 +436,8 @@ describe("code mode: run_code", () => {
     assert.match(out, /Python script failed\. 1 API call was made before it stopped\./);
     assert.match(out, /ValueError: oops/);
     assert.match(out, /File "<script>", line 3/);
-    assert.match(out, /Printed:\nbefore/);
+    // Fenced since T13: what a script prints is built from the API's answers.
+    assert.match(out, /Printed:\n<untrusted source="script-output" boundary="[0-9a-f]{16}">\nbefore/);
     assert.match(out, /GET listPets: 200/);
   });
 

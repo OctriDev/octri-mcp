@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 
 import { DEFAULT_ENV_PREFIX, envFlag, envList, envValue, readEnv, type EnvSource } from "./env.js";
+import type { ScopeGrant } from "./scopes.js";
 import { parseToolMode, type ToolMode } from "./tool-search.js";
 
 // ─── Config ────────────────────────────────────────────────────────────────────
@@ -69,6 +70,13 @@ export interface UserPermissions {
   readOnly: boolean;
   /** Build each API call and return it instead of sending it. */
   dryRun: boolean;
+  /**
+   * What the person allowed when they signed in (OAuth scopes), when the host
+   * signs people in itself. A call beyond it is refused with the scope it
+   * needs. Unlike `readOnly`, nothing is hidden: the client can ask the person
+   * for more. Absent: no sign-in limits.
+   */
+  scopes?: ScopeGrant;
 }
 
 /** No limits beyond the owner's: what a server gets when its host sets none. */

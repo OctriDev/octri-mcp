@@ -150,3 +150,24 @@ describe("a call with server variables", () => {
     assert.ok(resolved.ok && !resolved.url.includes("zendesk"));
   });
 });
+
+describe("an API key's header", () => {
+  const keyed: McpToolsResponse = { tools: [listTickets], baseUrl: "https://acme.zendesk.com/api/v2", auth: "apiKey" };
+  const headerOf = (meta: McpToolsResponse, vars: Record<string, string>, name: string) => {
+    const built = buildOperationRequest(listTickets, meta, {}, env(vars));
+    assert.equal(built.ok, true);
+    return built.ok ? built.request.headers.get(name) : null;
+  };
+
+  it("is the one the spec names, when the caller names none", () => {
+    // Production, 2026-12-18: a key sent in X-API-Key to an API that reads X-Token was refused upstream.
+    const meta = { ...keyed, authHeader: "X-Token" };
+    assert.equal(headerOf(meta, { OCTRI_API_KEY: "k1" }, "X-Token"), "k1");
+    assert.equal(headerOf(meta, { OCTRI_API_KEY: "k1" }, "X-API-Key"), null);
+  });
+
+  it("is the caller's own when they name one, and X-API-Key when nobody does", () => {
+    assert.equal(headerOf({ ...keyed, authHeader: "X-Token" }, { OCTRI_API_KEY: "k2", OCTRI_API_KEY_HEADER: "Api-Key" }, "Api-Key"), "k2");
+    assert.equal(headerOf(keyed, { OCTRI_API_KEY: "k3" }, "X-API-Key"), "k3");
+  });
+});

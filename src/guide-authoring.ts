@@ -1,5 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/server";
 
+import { TEXT_OUTPUT_SCHEMA } from "./output-schema.js";
+
 // =============================================================================
 // Guide authoring: tools that write a project's guides through the Octri API.
 //
@@ -19,60 +21,78 @@ export interface GuideAuthoring {
   publish: boolean;
 }
 
+const GUIDE_ID = { type: "string", description: "The guide's id, as octri_list_guides returns it." } as const;
+const GUIDE_TITLE = { type: "string", description: "The guide's title, shown as its heading and in the docs navigation." } as const;
+const GUIDE_SLUG = {
+  type: "string",
+  description: "The guide's URL segment: lowercase letters, digits and hyphens, such as getting-started.",
+} as const;
+const GUIDE_BODY = { type: "string", description: "The whole page in MDX: Markdown plus the docs components." } as const;
+
 const READ_TOOLS: Tool[] = [
   {
     name: "octri_list_guides",
-    description: "The project's guides, drafted and published, with their ids.",
+    title: "List guides",
+    description: "Lists the project's guides, drafted and published, with the ids the other guide tools take.",
     inputSchema: { type: "object", properties: {} },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    outputSchema: TEXT_OUTPUT_SCHEMA,
+    annotations: { title: "List guides", readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "octri_get_guide",
-    description: "One guide with its draft content.",
-    inputSchema: { type: "object", properties: { guide_id: { type: "string" } }, required: ["guide_id"] },
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    title: "Read a guide",
+    description: "Reads one guide by its id, with its draft content in MDX and whether it is published.",
+    inputSchema: { type: "object", properties: { guide_id: GUIDE_ID }, required: ["guide_id"] },
+    outputSchema: TEXT_OUTPUT_SCHEMA,
+    annotations: { title: "Read a guide", readOnlyHint: true, openWorldHint: false },
   },
 ];
 
 const WRITE_TOOLS: Tool[] = [
   {
     name: "octri_create_guide",
+    title: "Create a guide",
     description:
       "Create a guide from scratch as an unpublished draft. `body_mdx` is the page in MDX; `slug` is its URL segment (lowercase letters, digits, hyphens). Readers see nothing until it is published.",
     inputSchema: {
       type: "object",
       properties: {
-        title: { type: "string" },
-        slug: { type: "string" },
-        body_mdx: { type: "string" },
+        title: GUIDE_TITLE,
+        slug: GUIDE_SLUG,
+        body_mdx: GUIDE_BODY,
         group_id: { type: "string", description: "The guide group it sits in, from octri_list_guides. Omit for none." },
       },
       required: ["title", "slug", "body_mdx"],
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    outputSchema: TEXT_OUTPUT_SCHEMA,
+    annotations: { title: "Create a guide", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
     name: "octri_update_guide",
+    title: "Update a guide",
     description: "Save changes to a guide's draft: its title, slug or MDX body. Readers see them once the guide is published.",
     inputSchema: {
       type: "object",
       properties: {
-        guide_id: { type: "string" },
-        title: { type: "string" },
-        slug: { type: "string" },
-        body_mdx: { type: "string" },
+        guide_id: GUIDE_ID,
+        title: GUIDE_TITLE,
+        slug: GUIDE_SLUG,
+        body_mdx: GUIDE_BODY,
       },
       required: ["guide_id"],
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    outputSchema: TEXT_OUTPUT_SCHEMA,
+    annotations: { title: "Update a guide", readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
 ];
 
 const PUBLISH_TOOL: Tool = {
   name: "octri_publish_guide",
-  description: "Publish one guide's draft. Readers see it at once.",
-  inputSchema: { type: "object", properties: { guide_id: { type: "string" } }, required: ["guide_id"] },
-  annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  title: "Publish a guide",
+  description: "Publish one guide's draft to the live docs site. Readers see it at once.",
+  inputSchema: { type: "object", properties: { guide_id: GUIDE_ID }, required: ["guide_id"] },
+  outputSchema: TEXT_OUTPUT_SCHEMA,
+  annotations: { title: "Publish a guide", readOnlyHint: false, destructiveHint: true, openWorldHint: false },
 };
 
 /** The tools a caller gets: reads always, writes unless the session may not write, publish when allowed. */
@@ -101,6 +121,23 @@ function guideId(a: Record<string, unknown>): string {
 }
 
 /**
+ * What to do about a failed guide call whose body carries no message of the
+ * API's own, such as a proxy's error page. The key is the server's, not the
+ * agent's, so a refused one is for the person to fix.
+ */
+function guideFailure(status: number): string {
+  if (status === 401 || status === 403) {
+    return "The Octri API refused the API key this server edits guides with. Retrying will fail the same way: tell the person to check that key and its access to this project.";
+  }
+  if (status === 404) return "Not found. Check `guide_id` against octri_list_guides.";
+  if (status === 429) return "Rate limited by the Octri API. Wait a minute, then retry the call unchanged.";
+  if (status >= 500) {
+    return `The Octri API failed while answering (status ${status}). The arguments are not the cause: retry in a moment.`;
+  }
+  return `The Octri API refused this call (status ${status}). Retrying it unchanged will fail again: check the arguments against the tool's input schema.`;
+}
+
+/**
  * Runs one guide tool and returns its JSON as text. The API's own error
  * message is passed on ("A guide with that slug exists in this group."), since
  * it says which argument to change.
@@ -122,12 +159,12 @@ export async function runGuideTool(
     });
     const text = await res.text();
     if (!res.ok) {
-      let message = `The Octri API returned HTTP ${res.status}.`;
+      let message = guideFailure(res.status);
       try {
         const parsed = JSON.parse(text) as { error?: { message?: unknown } };
         if (typeof parsed.error?.message === "string") message = parsed.error.message;
       } catch {
-        // Not JSON: keep the status line.
+        // Not JSON: keep the advice for the status.
       }
       throw new Error(message);
     }
