@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.1
+
+- A query parameter with `style: deepObject` sends a list as `expand[]=a` and a
+  nested object as `customer[address][city]=London`. A list used to be joined
+  with commas, and a nested object went out as `[object Object]`. Query and form
+  bodies now write brackets exactly as the generated SDKs do.
+- A form field with `style: deepObject` no longer needs `explode: true`. Many
+  documents leave it out, and the tool refused the call.
+- Muted text in the result views is easier to read, whatever colours the host uses.
+
 ## 2.1.0
 
 - Long-running operations: a call the API accepts and finishes later runs as a

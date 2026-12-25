@@ -270,6 +270,7 @@ describe("persisted operation media serializers", () => {
 
   it("serializes Stripe deepObject fields with scalars, nested objects, and arrays", () => {
     // POST /v1/customers marks each of these as { style: "deepObject", explode: true }.
+    // One leaves `explode` out, as many documents do.
     const encoded = serializeRequestBody(
       {
         ...base,
@@ -279,7 +280,7 @@ describe("persisted operation media serializers", () => {
             business_name: { style: "deepObject", explode: true },
             cash_balance: { style: "deepObject", explode: true },
             invoice_settings: { style: "deepObject", explode: true },
-            preferred_locales: { style: "deepObject", explode: true },
+            preferred_locales: { style: "deepObject" },
             tax_id_data: { style: "deepObject", explode: true },
           },
         },

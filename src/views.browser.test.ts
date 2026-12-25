@@ -179,7 +179,7 @@ async function shot(view: RenderedView, name: string): Promise<void> {
   if (SHOTS !== undefined) await view.page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
 }
 
-/** Every row shown, every row's fields open, every fold open: all the view can show. */
+/** Every record shown, every record's fields open, every fold open: all the view can show. */
 async function expandAll(view: Frame): Promise<void> {
   for (let i = 0; i < 10; i++) {
     const more = view.locator('[data-focus="more"]');
@@ -187,7 +187,7 @@ async function expandAll(view: Frame): Promise<void> {
     await more.click();
   }
   for (;;) {
-    const closed = view.locator('td.toggle button[aria-expanded="false"]');
+    const closed = view.locator('.record > .more[aria-expanded="false"]');
     if ((await closed.count()) === 0) break;
     await closed.first().click();
   }
@@ -244,37 +244,43 @@ describe("result views in a browser", () => {
           assert.notEqual(await visibleRing(), "none", `${at} shows no focus ring`);
         }
       }
-      assert.deepEqual(stops.slice(0, 6), ["div[region]", "sort:id", "sort:name", "sort:email", "sort:created_at", "sort:active"]);
-      assert.equal(stops.filter((s) => s.startsWith("row:")).length, 50, "every shown row can be opened");
+      // The sort picker first, then each record's "All fields", then "Show more".
+      assert.equal(stops[0], "sort");
+      assert.equal(stops.filter((s) => s.startsWith("row:")).length, 50, "every shown record can be opened");
       assert.equal(stops.at(-1), "more");
 
-      // Show the rest: focus lands on the first new row.
+      // Show the rest: focus lands on the first new record.
       await view.page.keyboard.press("Enter");
       assert.equal(await focused(), "row:50");
-      assert.equal(await frame.locator("td.toggle button").count(), 60);
+      assert.equal(await frame.locator(".record > .more").count(), 60);
 
-      // Sort by name from the keyboard, both ways; focus stays on the header.
-      await frame.focus('[data-focus="sort:name"]');
-      await view.page.keyboard.press("Enter");
-      assert.equal(await frame.getAttribute("th:has(> [data-focus='sort:name'])", "aria-sort"), "ascending");
-      assert.equal(await focused(), "sort:name");
-      assert.equal(await frame.locator("tbody tr:nth-child(2) td.cell").nth(1).textContent(), "Person 2", "numbers in text sort as numbers");
-      await view.page.keyboard.press(" ");
-      assert.equal(await frame.getAttribute("th:has(> [data-focus='sort:name'])", "aria-sort"), "descending");
-      assert.equal(await frame.locator("tbody td.cell").nth(1).textContent(), "Person 60", "descending, numbers read as numbers");
+      // Sort by name, both ways; focus stays on the picker. Records list
+      // id, name, email, created_at, active, so a record's name is its second value.
+      const nameOf = (index: number) => frame.locator(".record").nth(index).locator("dd").nth(1).textContent();
+      await frame.selectOption('[data-focus="sort"]', "ascending:name");
+      assert.equal(await focused(), "sort");
+      assert.equal(await nameOf(1), "Person 2", "numbers in text sort as numbers");
+      await frame.selectOption('[data-focus="sort"]', "descending:name");
+      assert.equal(await focused(), "sort");
+      assert.equal(await nameOf(0), "Person 60", "descending, numbers read as numbers");
 
-      // Open a row, then a fold inside it: past the other four headers to the first row.
-      for (let i = 0; i < 5; i++) await view.page.keyboard.press("Tab");
+      // Open the first record, then a fold inside it: its fields come before its button.
+      await view.page.keyboard.press("Tab");
       const row = await focused();
       assert.match(row, /^row:\d+$/);
       await view.page.keyboard.press("Enter");
       assert.equal(await frame.getAttribute(`[data-focus="${row}"]`, "aria-expanded"), "true");
-      assert.equal(await focused(), row, "focus stays on the toggle");
-      await view.page.keyboard.press("Tab");
+      assert.equal(await focused(), row, "focus stays on the button");
+      await view.page.keyboard.press("Shift+Tab");
       assert.equal(await focused(), "summary");
       await view.page.keyboard.press("Enter");
       assert.equal(await frame.evaluate("document.activeElement.parentElement.open"), true);
-      await view.page.keyboard.press("Shift+Tab");
+      // The open fold holds a closed one (the profile's links), which Tab reaches before the button.
+      await view.page.keyboard.press("Tab");
+      assert.equal(await focused(), "summary");
+      assert.equal(await frame.evaluate("document.activeElement.parentElement.open"), false);
+      await view.page.keyboard.press("Tab");
+      assert.equal(await focused(), row, "the button follows the record's fields");
       await view.page.keyboard.press("Enter");
       assert.equal(await frame.getAttribute(`[data-focus="${row}"]`, "aria-expanded"), "false");
     } finally {

@@ -6,7 +6,7 @@ endpoints, open a guide, pull a ready-to-use SDK snippet in any supported
 language, and check the changelog for breaking changes, all from the same
 OpenAPI spec your docs are built from.
 
-Octri turns an OpenAPI spec into a documentation site, client SDKs for ten
+Octri turns an OpenAPI spec into a documentation site, client SDKs for twelve
 languages, an MCP server your AI assistant can call, and monitoring for the
 API behind them. This package is the MCP server. See
 [octri.dev/mcp](https://octri.dev/mcp).
@@ -344,7 +344,7 @@ that exact file before `mcp-publisher publish`.
 | Product | What it does |
 |---|---|
 | [API Studio](https://octri.dev/api-studio) | Your OpenAPI spec becomes a hosted documentation site with a live request playground, editable page by page. |
-| [SDK Studio](https://octri.dev/sdk-studio) | The same spec becomes client libraries for ten languages, versioned and released together. |
+| [SDK Studio](https://octri.dev/sdk-studio) | The same spec becomes client libraries for twelve languages, versioned and released together. |
 | [MCP](https://octri.dev/mcp) | Your endpoints and docs become tools an AI assistant can call, generated from the same spec. |
 | [Monitoring](https://octri.dev/monitoring) | Errors, traces, uptime and releases for the API, joined to the SDK calls that reached it. |
 
@@ -359,7 +359,9 @@ that exact file before `mcp-publisher publish`.
 [Java](https://github.com/octridev/octri-java) ·
 [Kotlin](https://github.com/octridev/octri-kotlin) ·
 [Swift](https://github.com/octridev/octri-swift) ·
-[Dart](https://github.com/octridev/octri-dart)
+[Dart](https://github.com/octridev/octri-dart) ·
+[C#](https://github.com/octridev/octri-csharp) ·
+[Elixir](https://github.com/octridev/octri-elixir)
 
 [Documentation](https://octri.dev/developers) ·
 [Pricing](https://octri.dev/pricing) ·

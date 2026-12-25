@@ -1,8 +1,8 @@
 // ─── The result view's page ───────────────────────────────────────────────────
 //
 // One HTML page renders every operation result in a chat app that supports MCP
-// Apps (the `io.modelcontextprotocol/ui` extension): a table for a list, a
-// record card for one object, and an approval card for a write. The page is
+// Apps (the `io.modelcontextprotocol/ui` extension): stacked records for a
+// list, a record card for one object, and an approval card for a write. The page is
 // self-contained: its style and script are inline, it loads nothing, and its
 // own Content-Security-Policy allows only those two blocks, by hash, so no
 // other script, style, frame, font or connection can run in it, whatever the
@@ -22,7 +22,7 @@ import { UNTRUSTED_FIELD_MAX } from "./untrusted.js";
 
 export type ViewKind = "table" | "record" | "write" | "auto";
 
-/** One column of a table, or one lead field of a record. */
+/** One field each record of a list shows, or one lead field of a record. */
 export interface ViewColumn {
   key: string;
   label: string;
@@ -53,7 +53,7 @@ export interface ViewSpec {
 
 /** The project's docs branding, as the page uses it. Every value is checked before it gets here. */
 export interface ViewTheme {
-  /** The accent: a hex colour. Decoration only (a bar, the focus ring), so it never carries text. */
+  /** The accent: a hex colour. Decoration only (the focus ring), so it never carries text. */
   accent: string;
   /** A font family name the reader may have installed. Nothing is downloaded. */
   font?: string;
@@ -77,6 +77,8 @@ const CSS = `
   --color-text-success: light-dark(#166534, #86efac);
   --color-border-primary: light-dark(#d4d4d8, #3f3f46);
   --color-border-secondary: light-dark(#e4e4e7, #313136);
+  /* A host's secondary text may only just pass on its primary background; records sit on the secondary one. */
+  --octri-muted: color-mix(in srgb, var(--color-text-secondary) 85%, var(--color-text-primary));
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-text-sm-size: 13px;
   --font-text-md-size: 14px;
@@ -94,44 +96,39 @@ body {
 main { padding: 12px; }
 .card {
   background: var(--color-background-primary);
-  border: 1px solid var(--color-border-primary);
-  border-top: 3px solid var(--octri-accent);
   border-radius: var(--octri-radius);
   padding: 12px 14px;
 }
 h1 { font-size: 15px; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 h2 { font-size: var(--font-text-md-size); margin: 14px 0 6px; font-weight: 600; }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-bottom: 8px; }
-.meta, .muted { color: var(--color-text-secondary); font-size: var(--font-text-sm-size); }
+.meta, .muted { color: var(--octri-muted); font-size: var(--font-text-sm-size); }
 .method {
   font-family: var(--font-mono); font-size: 12px; font-weight: 600;
   border: 1px solid var(--color-border-primary); border-radius: 4px; padding: 0 5px;
 }
 code, .mono { font-family: var(--font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
-.scroll { overflow-x: auto; border: 1px solid var(--color-border-secondary); border-radius: calc(var(--octri-radius) - 2px); }
-table { border-collapse: collapse; width: 100%; font-size: var(--font-text-sm-size); }
-th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--color-border-secondary); vertical-align: top; }
-thead th { background: var(--color-background-secondary); font-weight: 600; white-space: nowrap; }
-tbody tr:last-child > * { border-bottom: 0; }
-td.cell { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-td.detail { white-space: normal; border-left: 3px solid var(--octri-accent); }
+.records { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.record { background: var(--color-background-secondary); border-radius: calc(var(--octri-radius) - 2px); padding: 10px 12px; }
+.record > .more { margin-top: 8px; padding: 2px 8px; font-size: var(--font-text-sm-size); }
+.sortbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+select {
+  font: inherit; font-size: var(--font-text-sm-size); color: inherit; background: var(--color-background-primary);
+  border: 1px solid var(--color-border-primary); border-radius: calc(var(--octri-radius) - 2px); padding: 3px 6px;
+}
 button {
   font: inherit; color: inherit; background: transparent; cursor: pointer;
   border: 1px solid var(--color-border-primary); border-radius: calc(var(--octri-radius) - 2px); padding: 4px 10px;
 }
-th button { border: 0; padding: 0; font-weight: 600; display: inline-flex; gap: 4px; align-items: center; }
-td.toggle { width: 1%; padding: 4px 6px; }
-td.toggle button { padding: 0 7px; line-height: 1.6; }
 :focus-visible { outline: 2px solid var(--color-ring-primary, var(--color-text-primary)); outline-offset: 2px; box-shadow: 0 0 0 4px var(--octri-accent); }
-.scroll:focus-visible { outline-offset: -2px; }
 dl { display: grid; grid-template-columns: minmax(8ch, max-content) 1fr; gap: 4px 14px; margin: 0; }
-dt { color: var(--color-text-secondary); font-size: var(--font-text-sm-size); overflow-wrap: anywhere; }
+dt { color: var(--octri-muted); font-size: var(--font-text-sm-size); overflow-wrap: anywhere; }
 dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 dd ul { margin: 0; padding-left: 18px; }
 details { margin: 2px 0; }
-summary { cursor: pointer; color: var(--color-text-secondary); font-size: var(--font-text-sm-size); }
+summary { cursor: pointer; color: var(--octri-muted); font-size: var(--font-text-sm-size); }
 details > dl, details > div { margin: 6px 0 4px 4px; padding-left: 10px; border-left: 2px solid var(--color-border-secondary); }
-.null { color: var(--color-text-secondary); font-style: italic; }
+.null { color: var(--octri-muted); font-style: italic; }
 .footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
 .status-ok { color: var(--color-text-success); font-weight: 600; }
 .status-bad { color: var(--color-text-danger); font-weight: 600; }
@@ -303,7 +300,7 @@ function compare(a, b) {
 
 // ── Views ─────────────────────────────────────────────────────────────────────
 
-function table(card, body, spec, rowsPath) {
+function list(card, body, spec, rowsPath) {
   var rows = getPath(body, rowsPath) || [];
   var columns = spec.columns && spec.columns.length > 0 ? spec.columns : inferColumns(rows);
   var order = rows.map(function (_, i) { return i; });
@@ -314,78 +311,71 @@ function table(card, body, spec, rowsPath) {
   if (rows.length === 0) {
     card.appendChild(el("p", "muted", "The list is empty."));
   } else {
-    var scroll = el("div", "scroll");
-    scroll.setAttribute("role", "region");
-    scroll.setAttribute("aria-label", spec.tool + " results");
-    scroll.tabIndex = 0;
-    var t = el("table");
-    t.appendChild(el("caption", "sr", spec.tool + ": " + rows.length + (rows.length === 1 ? " row" : " rows")));
-    var thead = el("thead"), tr = el("tr");
-    var corner = el("th");
-    corner.setAttribute("scope", "col");
-    corner.appendChild(el("span", "sr", "Fields"));
-    tr.appendChild(corner);
-    columns.forEach(function (column) {
-      var th = el("th");
-      th.setAttribute("scope", "col");
-      var sorted = state.sort && state.sort.key === column.key ? state.sort.dir : null;
-      if (sorted) th.setAttribute("aria-sort", sorted);
-      var button = el("button", "", column.label);
-      button.type = "button";
-      button.appendChild(el("span", "", sorted === "ascending" ? "\\u25B2" : sorted === "descending" ? "\\u25BC" : "\\u2195")).setAttribute("aria-hidden", "true");
-      button.addEventListener("click", function () {
-        var dir = state.sort && state.sort.key === column.key && state.sort.dir === "ascending" ? "descending" : "ascending";
-        state.sort = { key: column.key, dir: dir };
-        render({ focus: "sort:" + column.key });
+    // Records stack, so there are no column heads to sort by: one picker does it.
+    if (rows.length > 1 && columns.length > 0) {
+      var bar = el("div", "sortbar");
+      var name = el("label", "meta", "Sort by");
+      name.htmlFor = "sort-by";
+      var pick = el("select");
+      pick.id = "sort-by";
+      pick.setAttribute("data-focus", "sort");
+      var unsorted = el("option", "", "As the API returned them");
+      unsorted.value = "";
+      pick.appendChild(unsorted);
+      columns.forEach(function (column) {
+        ["ascending", "descending"].forEach(function (way) {
+          var option = el("option", "", column.label + ", " + way);
+          option.value = way + ":" + column.key;
+          if (state.sort && state.sort.key === column.key && state.sort.dir === way) option.selected = true;
+          pick.appendChild(option);
+        });
       });
-      button.setAttribute("data-focus", "sort:" + column.key);
-      th.appendChild(button);
-      tr.appendChild(th);
-    });
-    thead.appendChild(tr);
-    t.appendChild(thead);
-    var tbody = el("tbody");
+      pick.addEventListener("change", function () {
+        var at = pick.value.indexOf(":");
+        state.sort = at < 0 ? null : { key: pick.value.slice(at + 1), dir: pick.value.slice(0, at) };
+        render({ focus: "sort" });
+      });
+      bar.appendChild(name);
+      bar.appendChild(pick);
+      card.appendChild(bar);
+    }
+    var stack = el("ol", "records");
+    stack.setAttribute("aria-label", spec.tool + ": " + rows.length + (rows.length === 1 ? " record" : " records"));
     order.slice(0, state.shown).forEach(function (index, position) {
       var row = rows[index];
-      var line = el("tr");
-      var toggle = el("td", "toggle");
+      var item = el("li", "record");
       var open = state.open[index] === true;
-      var more = el("button", "", open ? "\\u2212" : "+");
+      // Closed, a record lists the chosen fields; open, every field, the chosen ones first.
+      if (open) item.appendChild(fields(row, rowsPath.concat([index]), columns, 1));
+      else {
+        var summary = el("dl");
+        columns.forEach(function (column) {
+          var value = row[column.key];
+          summary.appendChild(el("dt", "", column.label));
+          if (value === undefined) summary.appendChild(el("dd", "muted", ""));
+          else summary.appendChild(valueNode("dd", value, rowsPath.concat([index, column.key])));
+        });
+        item.appendChild(summary);
+      }
+      var more = el("button", "more", open ? "Fewer fields" : "All fields");
       more.type = "button";
       more.setAttribute("aria-expanded", open ? "true" : "false");
-      more.setAttribute("aria-label", "All fields of row " + (position + 1));
       more.setAttribute("data-focus", "row:" + index);
       more.setAttribute("data-position", "pos:" + position);
       more.addEventListener("click", function () { state.open[index] = !open; render({ focus: "row:" + index }); });
-      toggle.appendChild(more);
-      line.appendChild(toggle);
-      columns.forEach(function (column) {
-        var value = row[column.key];
-        if (value === undefined) line.appendChild(el("td", "cell muted", ""));
-        else line.appendChild(valueNode("td", value, rowsPath.concat([index, column.key]), "cell"));
-      });
-      tbody.appendChild(line);
-      if (open) {
-        var detailRow = el("tr");
-        var cell = el("td", "detail");
-        cell.colSpan = columns.length + 1;
-        cell.appendChild(fields(row, rowsPath.concat([index]), columns, 1));
-        detailRow.appendChild(cell);
-        tbody.appendChild(detailRow);
-      }
+      item.appendChild(more);
+      stack.appendChild(item);
     });
-    t.appendChild(tbody);
-    scroll.appendChild(t);
-    card.appendChild(scroll);
+    card.appendChild(stack);
   }
   var footer = el("div", "footer");
   var shown = Math.min(state.shown, rows.length);
-  footer.appendChild(el("span", "meta", rows.length === 0 ? "" : "Showing " + shown + " of " + rows.length + (rows.length === 1 ? " row" : " rows")));
+  footer.appendChild(el("span", "meta", rows.length === 0 ? "" : "Showing " + shown + " of " + rows.length + (rows.length === 1 ? " record" : " records")));
   if (rows.length > state.shown) {
     var next = el("button", "", "Show " + Math.min(PAGE, rows.length - state.shown) + " more");
     next.type = "button";
     next.setAttribute("data-focus", "more");
-    // The button goes once every row shows, so focus moves to the first new row.
+    // The button goes once every record shows, so focus moves to the first new one.
     next.addEventListener("click", function () { var first = state.shown; state.shown += PAGE; render({ focus: "pos:" + first }); });
     footer.appendChild(next);
   }
@@ -478,7 +468,7 @@ function render(options) {
     statusLine(card, result, "Done.");
   } else {
     var path = target.kind === "table" && Array.isArray(target.rows) && Array.isArray(getPath(data.body, target.rows)) ? target.rows : target.kind === "record" ? null : inferRows(data.body);
-    if (path !== null && path !== undefined) table(card, data.body, target, path);
+    if (path !== null && path !== undefined) list(card, data.body, target, path);
     else record(card, data.body, target);
   }
   if (options && options.focus) {

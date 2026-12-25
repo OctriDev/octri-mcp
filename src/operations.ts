@@ -1,6 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/server";
 import { apiFetch } from "./api-client.js";
 import { DEFAULT_ENV_PREFIX, envName, processEnv, readEnv, type EnvSource } from "./env.js";
+import { bracketPairs } from "./bracket-style.js";
 import type { ChainTool } from "./chains.js";
 import type { CodeModeManifest } from "./code-sdk.js";
 import type { FunctionsManifest } from "./functions.js";
@@ -578,14 +579,15 @@ function appendUrlEncodedField(
   const style = encoding.style ?? "form";
   if (style === "deepObject") {
     // Stripe and other providers explicitly use deepObject for form fields.
-    // Its wire format is the bracket notation handled by this bounded helper.
-    if (encoding.explode !== true) {
+    // Many documents leave `explode` out: the style alone asks for brackets.
+    if (encoding.explode === false) {
       throw new Error(`Unsupported deepObject encoding for ${key}; deepObject requires explode:true.`);
     }
-    appendBracketed((name, fieldValue, file) => {
-      if (file !== undefined) throw new Error("Inline file descriptor requires multipart/form-data.");
-      form.append(name, fieldValue);
-    }, key, value, bytes);
+    for (const [name, text] of bracketPairs(key, value)) {
+      bytes.total += Buffer.byteLength(text);
+      if (bytes.total > MAX_MULTIPART_BYTES) throw new Error(`Form body exceeds ${MAX_MULTIPART_BYTES} byte limit.`);
+      form.append(name, text);
+    }
     return;
   }
   if (style !== "form") {
@@ -759,10 +761,6 @@ function serializeParameter(value: unknown, binding: ParamBinding, location: Par
   }
   if (isRecord(value)) {
     const entries = Object.entries(value).map(([key, item]) => [key, String(item)] as const);
-    if (style === "deepObject") {
-      // Caller builds key names for deep-object query serialization separately.
-      return [JSON.stringify(Object.fromEntries(entries))];
-    }
     return [explode
       ? entries.map(([key, item]) => `${key}=${item}`).join(",")
       : entries.flat().join(",")];
@@ -796,8 +794,9 @@ function appendQueryParameter(query: QueryPair[], binding: ParamBinding, value: 
   const style = binding.style ?? "form";
   const explode = binding.explode ?? (style === "form");
   const allowReserved = binding.allowReserved === true;
-  if (style === "deepObject" && isRecord(value)) {
-    for (const [key, item] of Object.entries(value)) query.push({ name: `${binding.wireName}[${key}]`, value: String(item), allowReserved });
+  if (style === "deepObject") {
+    // Lists and nested objects too, spelled as the generated SDKs spell them.
+    for (const [name, text] of bracketPairs(binding.wireName, value)) query.push({ name, value: text, allowReserved });
     return;
   }
   if (style === "form" && explode && isRecord(value)) {
